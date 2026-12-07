@@ -1,0 +1,70 @@
+GitHub与Cloudflare维护部署
+
+架构：HTTPS域名 -> Cloudflare Access -> 命名Tunnel -> Linux FastAPI/Chromium。
+Python、Chromium和SQLite继续运行在Linux。电脑或WSL关闭时，本机后端停止；
+需要持续在线时，把同一仓库部署到常在线Linux服务器。此项目不把静态页面冒充完整后端。
+
+源码仓库不包含.env、论文、数据库、浏览器profile、模型缓存或运行输出。
+configs/downloads.json是被忽略的机器本地配置；新机器由模板生成。
+现有真实文献配置与数据仍保留本地，未自动上传。
+项目自带_vendor/chemir中的原校验器、schema和安全入库工具；复制来源及SHA256见copy_manifest.json。
+
+一、新机器安装
+git clone <私有仓库地址>
+cd Precision_molecular_editing
+bash scripts/setup_downloads.sh
+cp .env.example .env
+chmod 600 .env
+./run.sh configs/downloads.json download-ui
+
+按需配置DeepSeek，下载Agent默认关闭。不要覆盖旧机器已有.env或数据库。
+项目路径、数据和API密钥都保留在服务器端，不写入前端或GitHub。
+
+二、Cloudflare配置顺序
+先安装项目内固定版本cloudflared：work/venv/bin/python scripts/install_cloudflared.py
+安装器校验官方发布的SHA256，不使用匿名GitHub API、不安装系统服务。
+1. 登录Cloudflare，使用已有的活动域名。不要购买域名或开通付费套餐来绕过缺少输入。
+2. 在Zero Trust创建Self-hosted Access应用，绑定所选子域名。
+   Allow策略只允许拥有者邮箱；不要建立Everyone或Bypass策略。
+3. 保存team域名和Application Audience(AUD)。
+4. 创建命名Tunnel和指向它的DNS路由。正式使用固定域名，不用临时trycloudflare地址代替生产部署。
+5. 将tunnel凭据保存在本机受限目录，生成忽略的配置：
+
+PYTHONPATH=src work/venv/bin/python scripts/prepare_cloudflare.py \
+  --hostname research.example.com --team your-team \
+  --audience <AUD> --email <拥有者邮箱> \
+  --tunnel-id <UUID> --credentials-file <凭据文件绝对路径>
+
+生成deploy/cloudflare.local.env、work/cloudflare/config.yml和凭据副本。
+该命令不创建Tunnel、不修改DNS、不启动公开访问。
+应用和cloudflared两层验证Access JWT；应用还验证签名、issuer、audience、有效期和拥有者邮箱。
+未完整配置身份信息时，远程模式拒绝启动；未知Host、缺少JWT或跨站写操作被拒绝。
+
+三、服务维护
+PYTHONPATH=src work/venv/bin/python scripts/install_services.py
+该命令只安装用户systemd服务，不启用、不启动Tunnel。
+确认域名、Access策略及配置后启动：
+systemctl --user enable --now pme-web.service pme-tunnel.service
+systemctl --user status pme-web.service pme-tunnel.service
+journalctl --user -u pme-web -u pme-tunnel -n 100 --no-pager
+
+WSL必须有可用systemd用户会话；系统关闭后服务也会停止。
+本脚本不修改系统systemd配置、不自动启用用户linger、不替用户维持Windows开机。
+
+更新前保存运行数据；SQLite使用在线backup API，不复制正在写入的单个数据库文件。
+先确认GitHub CI通过，再git pull --ff-only、按变更安装依赖，最后重启pme-web服务。
+更新源代码不会删除outputs/data/work。回退时回到此前已验证的Git提交再重启。
+持续在线服务器使用相同步骤，持久化目录和凭据需另外安全备份。
+
+四、验证
+python scripts/check_publish.py
+work/venv/bin/python -m pytest -q -rs
+work/venv/bin/python -m build
+work/venv/bin/python scripts/check_wheel.py
+健康检查：http://127.0.0.1:8765/healthz
+远程域名未登录必须跳转Access，直接向应用发送未授权请求必须401；登录后才可查看文件和创建任务。
+CI不带真实文献数据，数据相关测试会明确跳过；本机可按既有验收说明提供路径运行完整测试。
+
+参考：
+https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/
+https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/

@@ -1,0 +1,59 @@
+{
+  "policy_version": "method-normalization/1",
+  "default": "paper-local candidate; no cross-paper merging; every assignment remains proposed",
+  "papers": {
+    "2019_NatChem_Alkylarene_Amination": {
+      "default_group": "cc-amination",
+      "groups": {
+        "cc-amination": "文献 C–C 胺化策略（归并候选）",
+        "nhpi-oxidation-amination-route": "NHPI/AIBN 氧化后胺化路线（起始物与阶段待核对）",
+        "cobalt-oxidation-amination-route": "DDAB/CoCl₂ 氧化后胺化路线（起始物与阶段待核对）"
+      },
+      "legacy_groups": {
+        "LJ2019-O2-NHPI-AIBN-ROUTE": "nhpi-oxidation-amination-route",
+        "LJ2019-O2-DDAB-COCL2-ROUTE": "cobalt-oxidation-amination-route"
+      }
+    },
+    "2024_NatChem_Azepane_Ring_Expansion": {
+      "default_group": "nitroarene-ring-expansion",
+      "groups": {"nitroarene-ring-expansion": "文献环扩增策略（通法、条件组与对照的归并候选）"}
+    },
+    "2024_Science_Alkene_Remodeling": {
+      "default_group": "alkene-remodeling",
+      "groups": {"alkene-remodeling": "文献烯烃重塑策略（通法及实验组的归并候选）"}
+    },
+    "2024_Nature_Pyrimidine_Diversification": {
+      "default_group": null,
+      "groups": {
+        "n-arylpyrimidinium-formation": "N-芳基嘧啶鎓形成（编辑分类待核对）",
+        "pyrimidine-c2-c5-difunctionalization": "嘧啶 C2/C5 双位点转化（方法边界待核对）",
+        "pyrimidine-c2-edit": "嘧啶 C2 转化（分步与一锅入口分别核对）",
+        "pyrimidine-c5-halogenation-edit": "嘧啶 C5 转化（方法边界待核对）",
+        "pyrimidine-to-isoxazole": "嘧啶至异噁唑策略（分步与一锅入口分别核对）",
+        "pyrimidine-to-pyrazole": "嘧啶至吡唑策略（分步与一锅入口分别核对）",
+        "pyrimidine-to-pyridine-from-salt": "嘧啶盐至吡啶策略（起始物状态待核对）",
+        "pyrimidinium-ring-opening": "嘧啶鎓开环（独立方法或路线阶段待核对）",
+        "vinamidinium-formation": "Vinamidinium 形成（独立方法或路线阶段待核对）",
+        "vinamidinium-to-pyridine-hydrazone": "Vinamidinium 至吡啶 hydrazone 路径（方法边界待核对）",
+        "vinamidinium-to-pyridine-ketone": "Vinamidinium 至吡啶 ketone 路径（方法边界待核对）"
+      },
+      "legacy_groups": {
+        "method-n-arylpyrimidinium-formation": "n-arylpyrimidinium-formation",
+        "method-pyrimidine-c2-c5-difunctionalization": "pyrimidine-c2-c5-difunctionalization",
+        "method-pyrimidine-c2-edit": "pyrimidine-c2-edit",
+        "method-pyrimidine-c2-edit-onepot": "pyrimidine-c2-edit",
+        "method-pyrimidine-c5-halogenation-edit": "pyrimidine-c5-halogenation-edit",
+        "method-pyrimidine-to-isoxazole": "pyrimidine-to-isoxazole",
+        "method-pyrimidine-to-isoxazole-onepot": "pyrimidine-to-isoxazole",
+        "method-pyrimidine-to-pyrazole": "pyrimidine-to-pyrazole",
+        "method-pyrimidine-to-pyrazole-onepot": "pyrimidine-to-pyrazole",
+        "method-pyrimidine-to-pyridine-from-salt": "pyrimidine-to-pyridine-from-salt",
+        "method-pyrimidinium-ring-opening": "pyrimidinium-ring-opening",
+        "method-vinamidinium-formation": "vinamidinium-formation",
+        "method-vinamidinium-formation-onepot": "vinamidinium-formation",
+        "method-vinamidinium-to-pyridine-hydrazone": "vinamidinium-to-pyridine-hydrazone",
+        "method-vinamidinium-to-pyridine-ketone": "vinamidinium-to-pyridine-ketone"
+      }
+    }
+  }
+}

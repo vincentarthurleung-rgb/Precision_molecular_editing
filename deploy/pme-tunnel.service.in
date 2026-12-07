@@ -1,0 +1,15 @@
+[Unit]
+Description=Precision Molecular Editing Cloudflare Tunnel
+After=network-online.target pme-web.service
+Requires=pme-web.service
+
+[Service]
+Type=simple
+WorkingDirectory=@PROJECT@
+ExecStart=@PROJECT@/work/bin/cloudflared tunnel --config @PROJECT@/work/cloudflare/config.yml run
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

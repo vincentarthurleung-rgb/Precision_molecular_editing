@@ -1,0 +1,16 @@
+[Unit]
+Description=Precision Molecular Editing web application
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@PROJECT@
+EnvironmentFile=@PROJECT@/deploy/cloudflare.local.env
+ExecStart=@PROJECT@/run.sh @PROJECT@/configs/downloads.json download-ui
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=120
+UMask=0077
+
+[Install]
+WantedBy=default.target

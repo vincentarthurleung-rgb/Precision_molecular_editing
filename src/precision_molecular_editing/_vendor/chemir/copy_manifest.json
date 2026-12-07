@@ -1,0 +1,39 @@
+{
+  "files": [
+    {
+      "source": "outputs/upstream_database/manage.py",
+      "destination": "src/precision_molecular_editing/_vendor/chemir/manage.py",
+      "sha256": "767165ec7b560bb780c0f836a8e675e4e15523374a1255275485a21dfac0433e"
+    },
+    {
+      "source": "outputs/upstream_database/method_registry.py",
+      "destination": "src/precision_molecular_editing/_vendor/chemir/method_registry.py",
+      "sha256": "e0db049b074f56508285577090703ae9aa92fa99e4ea5afd0476a0e47ca29ec3"
+    },
+    {
+      "source": "outputs/upstream_database/schema.sql",
+      "destination": "src/precision_molecular_editing/_vendor/chemir/schema.sql",
+      "sha256": "0757c9622a915b32464f9aecf9c410a60434ceb9b5a182cd42d497a198602667"
+    },
+    {
+      "source": "outputs/upstream_database/method_registry.sql",
+      "destination": "src/precision_molecular_editing/_vendor/chemir/method_registry.sql",
+      "sha256": "99af68e45887e93f56aada3f5f691ca4ce163f392dcdb9eb1deca3b84a7f976b"
+    },
+    {
+      "source": "outputs/upstream_database/method_policy_v1.json",
+      "destination": "src/precision_molecular_editing/_vendor/chemir/method_policy_v1.json",
+      "sha256": "755354643efd7555a9978b3d6eb88b0e83e29556b16254c96b33086e23b6ebe8"
+    },
+    {
+      "source": "outputs/upstream_database/chemir_v3/validate_records.py",
+      "destination": "src/precision_molecular_editing/_vendor/chemir/chemir_v3/validate_records.py",
+      "sha256": "16f2d989b16db9ced56697868f0867221dc092d6c88c8008d17f6edff5f061c8"
+    },
+    {
+      "source": "outputs/upstream_database/chemir_v3/reaction.schema.json",
+      "destination": "src/precision_molecular_editing/_vendor/chemir/chemir_v3/reaction.schema.json",
+      "sha256": "9dba9804d4b1d476930d9878e36eb759d229243cd46a574ac84bacb3bb83c348"
+    }
+  ]
+}

@@ -1,0 +1,642 @@
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import io
+import json
+import re
+import zipfile
+from pathlib import Path
+from urllib.parse import quote, urljoin, urlsplit
+
+from .._vendor.io import atomic_write_json
+from .agent import Agent, WaitingModel
+from .browser import Browser
+from .net import AccessBlocked, Network, Page
+from .store import Store, encode, now
+
+DOI = re.compile(r"10\.\d{4,9}/[^\s<>\"?#]+", re.I)
+TERMINAL = {"complete", "needs_review", "partial", "unavailable"}
+
+
+def doi(text):
+    from urllib.parse import unquote
+    m = DOI.search(unquote(text))
+    if not m:
+        return None
+    value = m[0].rstrip(".,;")
+    while value.endswith(")") and value.count(")") > value.count("("):
+        value = value[:-1]
+    return value.lower()
+
+
+def identify(value):
+    if isinstance(value, dict):
+        if set(value) - {"doi", "title", "url", "si_urls", "authors", "year"}:
+            raise ValueError("论文对象包含未知字段")
+        data = dict(value)
+        raw = data.get("doi") or data.get("url") or data.get("title", "")
+    else:
+        raw, data = str(value).strip(), {}
+    if not raw:
+        raise ValueError("论文输入不能为空")
+    identifier = doi(str(raw))
+    if data.get("doi") and not identifier:
+        raise ValueError("提供的 DOI 无法识别")
+    if identifier:
+        data["doi"] = identifier
+        data.setdefault("url", "https://doi.org/" + identifier)
+    elif str(raw).startswith(("https://", "http://")):
+        data.setdefault("url", raw)
+    else:
+        data.setdefault("title", raw)
+    data.setdefault("si_urls", [])
+    if not isinstance(data["si_urls"], list) or not all(isinstance(u, str) for u in data["si_urls"]):
+        raise ValueError("si_urls 必须为地址数组")
+    key = data.get("doi") or data.get("url") or "title:" + re.sub(r"\s+", " ", data["title"].lower())
+    data["input"] = value
+    return key, data
+
+
+def preview(cfg):
+    unique = dict(identify(v) for v in cfg["inputs"])
+    return {"mode": cfg["mode"], "topic": cfg["topic"], "papers": list(unique.values())[:cfg["max_papers"]],
+            "unique_inputs": len(unique), "deferred_inputs": max(0, len(unique) - cfg["max_papers"]),
+            "source_order": cfg["source_order"], "fallback_enabled": cfg["fallback_enabled"],
+            "fallback_url": cfg["fallback_url"], "max_results": cfg["max_results"],
+            "budget": {k: cfg[k] for k in ("max_calls", "max_total_tokens", "agent_enabled")},
+            "estimated_tokens": None, "estimated_cost": None,
+            "estimate_note": "尚无页面输入，无法可靠估算；不编造费用。",
+            "network_calls": 0, "model_calls": 0, "files_written": 0}
+
+
+def inspect_file(data):
+    if data[:1024].lstrip().startswith(b"%PDF-"):
+        from pypdf import PdfReader
+        reader = PdfReader(io.BytesIO(data))
+        if reader.is_encrypted or not len(reader.pages):
+            raise ValueError("加密或无页面 PDF")
+        text = "\n".join(p.extract_text() or "" for p in reader.pages[:2])[:30000]
+        return {"type": "application/pdf", "extension": ".pdf", "pages": len(reader.pages), "first_pages_text": text}
+    if zipfile.is_zipfile(io.BytesIO(data)):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            if len(z.infolist()) > 10000 or sum(i.file_size for i in z.infolist()) > 500 * 1024 * 1024:
+                raise ValueError("附件压缩包解压规模超过限制")
+            if z.testzip():
+                raise ValueError("附件压缩包校验失败")
+            if "xl/workbook.xml" in z.namelist() and "[Content_Types].xml" in z.namelist():
+                return {"type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "extension": ".xlsx", "pages": None, "first_pages_text": ""}
+        return {"type": "application/zip", "extension": ".zip", "pages": None, "first_pages_text": ""}
+    raise ValueError("内容不是可解析 PDF 或 SI ZIP；不会将 HTML 保存成 PDF")
+
+
+def identity_check(info, paper, role, binding, parent_verified):
+    text = info["first_pages_text"].lower()
+    expected = paper.get("doi")
+    found = sorted(set(doi(m[0]) for m in DOI.finditer(text)))
+    tokens = re.findall(r"[a-z0-9]+", paper.get("title", "").lower())
+    compact = " ".join(re.findall(r"[a-z0-9]+", text))
+    title_score = sum(t in compact.split() for t in tokens) / len(tokens) if tokens else None
+    authors = paper.get("authors", [])
+    first = authors[0].get("family", "") if authors and isinstance(authors[0], dict) else (authors[0] if authors else "")
+    author_ok = first.lower() in text if first else None
+    if paper.get("metadata_conflicts"):
+        status, reason = "conflict", "输入标题与DOI元数据不一致，需人工核对"
+    elif role == "si" and binding == "explicit_attachment_link" and parent_verified:
+        status, reason = "verified", "与已核对正文落地页具有明确附件关系"
+    elif expected and expected in found and (title_score is None or title_score >= .65) and author_ok is not False:
+        status, reason = "verified", "PDF前两页 DOI 一致，已提供标题时同时核对标题"
+    elif title_score is not None and title_score >= .9 and author_ok:
+        status, reason = "verified", "标题和第一作者一致；DOI仍保留独立核对结果"
+    elif expected and found and expected not in found:
+        status, reason = "conflict", "前两页存在其他DOI而未找到目标DOI，需人工核对"
+    else:
+        status, reason = "needs_review", "身份信息或附件关系不足"
+    return {"status": status, "reason": reason, "expected_doi": expected, "observed_dois": found,
+            "title_token_match": title_score, "first_author_match": author_ok,
+            "binding": binding, "human_reviewed": False}
+
+
+class Interrupted(Exception):
+    pass
+
+
+class Service:
+    def __init__(self, cfg, *, network_factory=Network, browser_factory=Browser):
+        self.cfg, self.store = cfg, Store(cfg["root"])
+        self.network_factory, self.browser_factory = network_factory, browser_factory
+
+    def create(self, inputs=None, topic=None, mode=None):
+        cfg = dict(self.cfg)
+        if inputs is not None:
+            cfg["inputs"] = inputs
+        if topic is not None:
+            cfg["topic"] = topic.strip()
+        if mode:
+            cfg["mode"] = mode
+        if cfg["mode"] not in ("papers", "topic") or not isinstance(cfg["inputs"], list):
+            raise ValueError("mode 必须为papers/topic，inputs必须为数组")
+        if cfg["mode"] == "topic" and not cfg["topic"]:
+            raise ValueError("请输入检索主题")
+        if cfg["mode"] == "papers" and not cfg["inputs"]:
+            raise ValueError("请输入至少一篇论文")
+        identified = dict(identify(v) for v in cfg["inputs"])
+        signature = hashlib.sha256(encode(cfg).encode()).hexdigest()
+        jid = self.store.create_job(signature, cfg, list(identified.values()))
+        if cfg["mode"] == "papers":
+            for key, data in identified.items():
+                self.store.add_paper(jid, key, data)
+        return jid
+
+    def control(self, jid, action):
+        if action not in ("pause", "resume", "cancel"):
+            raise ValueError("无效操作")
+        self.store.job(jid)
+        self.store.execute("UPDATE jobs SET control=?,updated_at=? WHERE id=?", ("" if action == "resume" else action, now(), jid))
+        if action == "resume":
+            self.store.execute("UPDATE papers SET status='queued' WHERE job_id=? AND selected=1 AND status IN ('blocked','waiting_model','failed','budget_stopped','unavailable','partial')", (jid,))
+            for p in self.store.papers(jid):
+                if p["status"] == "queued":
+                    p["data"]["attempted_urls"] = []
+                    self.store.update_paper(p["id"], p["data"], "queued")
+            self.store.update_job(jid, "queued")
+        elif action == "cancel":
+            self.store.update_job(jid, "cancelled")
+        else:
+            self.store.update_job(jid, "paused")
+        self.store.event(jid, "control", {"action": action})
+
+    def checkpoint(self, jid):
+        control = self.store.job(jid)["control"]
+        if control:
+            raise Interrupted(control)
+
+    def select(self, jid, ids):
+        known = {p["id"] for p in self.store.papers(jid)}
+        if not ids or not set(ids).issubset(known):
+            raise ValueError("请选择本任务内的候选论文")
+        if len(ids) > self.store.job(jid)["config"]["max_papers"]:
+            raise ValueError("超过本批论文预算")
+        with self.store.connect() as con:
+            con.execute("UPDATE papers SET selected=0 WHERE job_id=?", (jid,))
+            for pid in ids:
+                con.execute("UPDATE papers SET selected=1,status=CASE WHEN status='candidate' THEN 'queued' ELSE status END WHERE id=?", (pid,))
+        self.store.update_job(jid, "queued")
+
+    def run(self, jid):
+        directory = self.store.root / "jobs" / jid
+        directory.mkdir(parents=True, exist_ok=True)
+        with (directory / "worker.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return {"id": jid, "status": "already_running"}
+            return self._run(jid, directory)
+
+    def _run(self, jid, directory):
+        cfg = self.store.job(jid)["config"]
+        agent = Agent(directory, cfg)
+        event = lambda stage, data: self.store.event(jid, stage, data)
+        net = self.network_factory(cfg, event)
+        browser = self.browser_factory(directory / "browser", cfg, event)
+        try:
+            self.checkpoint(jid)
+            self.store.update_job(jid, "running")
+            if cfg["mode"] == "topic" and not self.store.papers(jid):
+                self._search(jid, cfg, net, browser, agent)
+                self.store.update_job(jid, "awaiting_selection")
+                return self.report(jid, agent)
+            if cfg["mode"] == "topic" and not any(p["selected"] for p in self.store.papers(jid)):
+                self.store.update_job(jid, "awaiting_selection")
+                return self.report(jid, agent)
+            completed = 0
+            deferred = False
+            for paper in self.store.papers(jid):
+                if not paper["selected"]:
+                    continue
+                if paper["status"] in TERMINAL:
+                    if paper["status"] != "complete" or (self._has(paper["id"], "paper") and self._has(paper["id"], "si")):
+                        continue
+                    paper["data"]["attempted_urls"] = []
+                    self.store.event(jid, "cached_file_missing_or_changed", {"paper_id": paper["id"]})
+                if completed >= cfg["max_papers"]:
+                    deferred = True
+                    break
+                self.checkpoint(jid)
+                try:
+                    self._paper(jid, paper, cfg, net, browser, agent)
+                    self.checkpoint(jid)
+                except Interrupted:
+                    raise
+                except WaitingModel as exc:
+                    self.store.update_paper(paper["id"], self.store.paper(paper["id"])["data"], "waiting_model")
+                    event("waiting_model", {"paper_id": paper["id"], "reason": str(exc)})
+                except Exception as exc:
+                    if "model_" in str(exc) or "dispatch" in str(exc):
+                        self.store.update_job(jid, "budget_stopped", str(exc))
+                        event("budget_stopped", {"reason": str(exc)})
+                        return self.report(jid, agent)
+                    self.store.update_paper(paper["id"], self.store.paper(paper["id"])["data"], "failed")
+                    event("paper_failed", {"paper_id": paper["id"], "error_type": type(exc).__name__, "reason": str(exc)[:500]})
+                completed += 1
+            states = {p["status"] for p in self.store.papers(jid) if p["selected"]}
+            status = "batch_limit" if deferred else "needs_attention" if states & {"blocked", "failed", "waiting_model", "needs_review", "partial", "unavailable"} else "complete"
+            self.store.update_job(jid, status)
+        except AccessBlocked as exc:
+            event("blocked", {"reason": exc.reason, "url": exc.url})
+            self.store.update_job(jid, "blocked", exc.reason)
+        except Interrupted as exc:
+            self.store.update_job(jid, "cancelled" if str(exc) == "cancel" else "paused")
+        except Exception as exc:
+            self.store.update_job(jid, "budget_stopped" if "model_" in str(exc) or "dispatch" in str(exc) else "failed", str(exc)[:500])
+            event("job_failed", {"error_type": type(exc).__name__, "reason": str(exc)[:500]})
+        finally:
+            browser.close()
+            net.close()
+            self.export(jid)
+            atomic_write_json(directory / "model_usage.json", agent.stats())
+        return self.report(jid, agent)
+
+    def _search(self, jid, cfg, net, browser, agent):
+        try:
+            queries = agent.queries(cfg["topic"])
+        except WaitingModel:
+            queries = [cfg["topic"]]
+            self.store.event(jid, "model_deferred", {"reason": "未启用DeepSeek，使用原始主题检索"})
+        for query in queries:
+            self.checkpoint(jid)
+            url = "https://scholar.google.com/scholar?q=" + quote(query)
+            page = browser.snapshot(url)
+            # Parse Scholar result cards separately so links never become fabricated metadata.
+            from bs4 import BeautifulSoup
+            html = browser.page.content()
+            soup = BeautifulSoup(html, "html.parser")
+            for card in soup.select(".gs_r.gs_or.gs_scl")[:cfg["max_results"]]:
+                heading = card.select_one(".gs_rt")
+                link = heading.select_one("a[href]") if heading else None
+                if not link:
+                    continue
+                item = {"title": re.sub(r"^\[(?:PDF|HTML|BOOK|CITATION)\]\s*", "", heading.get_text(" ", strip=True)), "url": urljoin(page.url, link["href"]),
+                        "discovery_url": url, "search_excerpt": card.get_text(" ", strip=True)[:2000]}
+                key, data = identify(item["url"])
+                data.update(item)
+                self.store.add_paper(jid, key, data, selected=False)
+                if len(self.store.papers(jid)) >= cfg["max_results"]:
+                    return
+        if not self.store.papers(jid):
+            raise ValueError("未找到可识别的Scholar结果；请检查检索词或浏览器快照")
+
+    def resolve(self, data, net):
+        data = dict(data)
+        if not data.get("doi") and data.get("title") and not data.get("title_lookup_done"):
+            query_url = "https://api.crossref.org/works?query.title=" + quote(data["title"]) + "&rows=5"
+            raw, _, _ = net.get(query_url)
+            candidates = json.loads(raw)["message"]["items"]
+            normalize_title = lambda s: " ".join(re.findall(r"\w+", s.casefold()))
+            matches = [c for c in candidates if c.get("title") and normalize_title(c["title"][0]) == normalize_title(data["title"])]
+            unique = {c.get("DOI", "").lower() for c in matches if c.get("DOI")}
+            data["title_lookup_done"] = True
+            data["metadata_candidates"] = [{"doi": c.get("DOI"), "title": (c.get("title") or [""])[0]} for c in candidates]
+            if len(unique) == 1:
+                data["doi"] = unique.pop()
+                data.setdefault("url", "https://doi.org/" + data["doi"])
+        if data.get("doi") and not data.get("metadata_resolved"):
+            raw, _, _ = net.get("https://api.crossref.org/works/" + quote(data["doi"], safe=""))
+            message = json.loads(raw)["message"]
+            if message.get("DOI") and message["DOI"].lower() != data["doi"]:
+                raise ValueError("Crossref返回的DOI与请求不一致")
+            resolved_title = (message.get("title") or [data.get("title", "")])[0]
+            if data.get("title") and " ".join(re.findall(r"\w+", data["title"].casefold())) != " ".join(re.findall(r"\w+", resolved_title.casefold())):
+                data["metadata_conflicts"] = [{"field": "title", "input": data["title"], "crossref": resolved_title}]
+            data.update(title=resolved_title,
+                        authors=message.get("author", []), publisher_url=message.get("URL"),
+                        metadata_resolved=True, metadata_source="https://api.crossref.org/works/" + data["doi"])
+            data["metadata_links"] = [{"url": l["URL"], "role": "paper", "binding": "crossref_link"}
+                                      for l in message.get("link", []) if l.get("content-type") == "application/pdf"]
+        return data
+
+    def _paper(self, jid, paper, cfg, net, browser, agent):
+        pid, data = paper["id"], paper["data"]
+        self.store.update_paper(pid, data, "running")
+        self._reuse_project_documents(jid, pid, data)
+        try:
+            data = self.resolve(data, net)
+        except Exception as exc:
+            self.store.event(jid, "metadata_unavailable", {"reason": str(exc)[:300]}, pid)
+        self.store.update_paper(pid, data, "running")
+        # DOI-local reuse does not overwrite a file or inherit human review.
+        if data.get("doi"):
+            rows = self.store.query("SELECT a.*,p.data AS paper_data FROM assets a JOIN papers p ON a.paper_id=p.id WHERE p.id<>?", (pid,))
+            for row in rows:
+                meta = json.loads(row["data"])
+                path = Path(row["path"])
+                if row["role"] == "si" and self.store.query("SELECT id FROM assets WHERE paper_id=? AND role='paper' AND sha256=?", (row["paper_id"], row["sha256"])):
+                    continue
+                if json.loads(row["paper_data"]).get("doi") == data["doi"] and meta["identity"]["status"] == "verified" and path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == row["sha256"]:
+                    self.store.add_asset(pid, row["role"], row["sha256"], path, {**meta, "reused_from_asset": row["id"]})
+                    self.store.event(jid, "local_cache_hit", {"sha256": row["sha256"], "role": row["role"]}, pid)
+        if self._has(pid, "paper") and self._has(pid, "si"):
+            data.update(paper_status="verified", si_status="verified")
+            self.store.update_paper(pid, data, "complete")
+            return
+        attempted = data.setdefault("attempted_urls", [])
+        blocked = []
+        model_needed = False
+        landing_urls = [data.get("url"), data.get("publisher_url")]
+        # Explicit SI addresses remain unverified until their identity can be established.
+        for url in data.get("si_urls", []):
+            self._try(jid, pid, data, {"url": url, "role": "si", "binding": "user_supplied"}, net, browser, blocked)
+        for source in cfg["source_order"]:
+            self.checkpoint(jid)
+            self.store.event(jid, "source", {"source": source}, pid)
+            if source == "scholar" and not self._has(pid, "paper"):
+                query = data.get("doi") or '"' + data.get("title", "") + '"'
+                url = "https://scholar.google.com/scholar?q=" + quote(query)
+                try:
+                    page = browser.snapshot(url)
+                    candidates = page.documents()
+                    for item in candidates:
+                        self._try(jid, pid, data, {**item, "discovery_url": url}, net, browser, blocked)
+                        if self._has(pid, "paper"):
+                            break
+                    versions = [l for l in page.links if re.search(r"all \d+ versions|所有.*版本|全部.*版本", l["text"], re.I)]
+                    for link in versions[:1]:
+                        if self._has(pid, "paper"):
+                            break
+                        vp = browser.snapshot(link["url"])
+                        for item in vp.documents()[:8]:
+                            self._try(jid, pid, data, {**item, "discovery_url": link["url"]}, net, browser, blocked)
+                    landing_urls.extend(l["url"] for l in page.links if l["url"].startswith("http") and "scholar.google" not in l["url"] and ".pdf" not in l["url"].lower())
+                except AccessBlocked as exc:
+                    blocked.append({"source": source, "url": exc.url, "reason": exc.reason})
+                except Exception as exc:
+                    self.store.event(jid, "source_failed", {"source": source, "reason": str(exc)[:400]}, pid)
+            elif source == "publisher":
+                for item in data.get("metadata_links", []):
+                    if not self._has(pid, "paper"):
+                        self._try(jid, pid, data, item, net, browser, blocked)
+                visited = set()
+                queue = [u for u in dict.fromkeys(landing_urls) if u][:5]
+                steps = 0
+                while queue and steps < cfg["max_browser_steps"]:
+                    self.checkpoint(jid)
+                    url = queue.pop(0)
+                    if url in visited:
+                        continue
+                    visited.add(url)
+                    steps += 1
+                    if url in attempted:
+                        continue
+                    try:
+                        page, direct = self._page(url, net, browser)
+                        if direct:
+                            self._save(jid, pid, data, "paper", *direct, discovery=url, binding="direct_url")
+                            attempted.append(url)
+                            continue
+                        if page.url in visited and page.url != url:
+                            continue
+                        visited.add(page.url)
+                        if len(page.snapshot()["text"].strip()) < 80:
+                            page = browser.snapshot(url)
+                        parent_doi = next(iter(page.meta.get("citation_doi", [])), "").lower()
+                        parent_ok = bool(data.get("doi") and parent_doi == data["doi"])
+                        if parent_doi and not data.get("doi"):
+                            data["doi"] = parent_doi
+                            data["title"] = next(iter(page.meta.get("citation_title", [])), data.get("title", ""))
+                            parent_ok = True
+                        items = page.documents()
+                        if not items and not self._has(pid, "paper"):
+                            rendered = browser.snapshot(url)
+                            page = rendered
+                            items = page.documents()
+                        for item in items[:24]:
+                            if item["role"] == "paper" and self._has(pid, "paper"):
+                                continue
+                            self._try(jid, pid, data, {**item, "discovery_url": page.url, "parent_verified": parent_ok}, net, browser, blocked)
+                        if not items and not self._has(pid, "paper"):
+                            try:
+                                next_url = agent.link(data.get("doi", pid), page.snapshot(), data)
+                                if next_url and next_url not in visited:
+                                    queue.append(next_url)
+                            except WaitingModel:
+                                model_needed = True
+                        attempted.append(url)
+                    except AccessBlocked as exc:
+                        blocked.append({"source": source, "url": exc.url, "reason": exc.reason})
+                    except Exception as exc:
+                        if "model_" in str(exc) or "dispatch" in str(exc):
+                            raise
+                        self.store.event(jid, "source_failed", {"url": url, "reason": str(exc)[:400]}, pid)
+            elif source == "fallback" and cfg["fallback_enabled"] and not self._has(pid, "paper"):
+                if not data.get("doi"):
+                    self.store.event(jid, "fallback_skipped", {"reason": "尚无可靠DOI，不向备用来源提交猜测标识"}, pid)
+                    continue
+                url = cfg["fallback_url"].rstrip("/") + "/" + quote(data["doi"], safe="/")
+                self.store.event(jid, "fallback_attempt", {"url": url, "trigger": "公开来源未取得已核对正文"}, pid)
+                try:
+                    page, direct = self._page(url, net, browser)
+                    if direct:
+                        self._save(jid, pid, data, "paper", *direct, discovery=url, binding="fallback")
+                    else:
+                        for item in page.documents()[:5]:
+                            self._try(jid, pid, data, {**item, "role": "paper", "discovery_url": url, "binding": "fallback"}, net, browser, blocked)
+                            if self._has(pid, "paper"):
+                                break
+                except AccessBlocked as exc:
+                    blocked.append({"source": source, "url": exc.url, "reason": exc.reason})
+                except Exception as exc:
+                    self.store.event(jid, "fallback_failed", {"url": url, "reason": str(exc)[:400]}, pid)
+        data["blocked_steps"] = blocked
+        data["paper_status"] = "verified" if self._has(pid, "paper") else "needs_review" if self._any(pid, "paper") else "not_found"
+        data["si_status"] = "verified" if self._has(pid, "si") else "needs_review" if self._any(pid, "si") else "not_found_not_proven_absent"
+        data["last_search_at"] = now()
+        status = "complete" if self._has(pid, "paper") and self._has(pid, "si") else "needs_review" if any(a["data"]["identity"]["status"] != "verified" for a in self.store.assets(pid)) else "partial" if self.store.assets(pid) else "blocked" if blocked else "waiting_model" if model_needed else "unavailable"
+        self.store.update_paper(pid, data, status)
+        for block in blocked:
+            self.store.event(jid, "blocked", block, pid)
+
+    def _any(self, pid, role):
+        return any(a["role"] == role for a in self.store.assets(pid))
+
+    def _get(self, url, net, browser):
+        try:
+            return net.get(url)
+        except AccessBlocked:
+            if (browser.root / "manual_ready").exists():
+                return browser.fetch(url)
+            raise
+
+    def _page(self, url, net, browser):
+        try:
+            return net.page(url)
+        except AccessBlocked:
+            if not (browser.root / "manual_ready").exists():
+                raise
+            raw, final, headers = browser.fetch(url)
+            if raw[:1024].lstrip().startswith(b"%PDF-"):
+                return None, (raw, final, headers)
+            return Page(raw.decode("utf-8", errors="replace"), final), None
+
+    def _has(self, pid, role):
+        for a in self.store.assets(pid):
+            if role == "si" and self.store.query("SELECT id FROM assets WHERE paper_id=? AND role='paper' AND sha256=?", (pid, a["sha256"])):
+                continue
+            path = Path(a["path"])
+            if a["role"] == role and a["data"]["identity"]["status"] == "verified" and path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == a["sha256"]:
+                return True
+        return False
+
+    def _reuse_project_documents(self, jid, pid, data):
+        """Consult existing profile document paths without changing their records/caches."""
+        if not data.get("doi") or self._has(pid, "paper"):
+            return
+        from .config import PROJECT
+        candidates = {}
+        for profile in (PROJECT / "configs").glob("*.json"):
+            try:
+                docs = json.loads(profile.read_text()).get("documents", {})
+                for name, doc in docs.items():
+                    path = Path(doc.get("path", "")).resolve()
+                    if path.is_relative_to(PROJECT) and path.is_file() and path.suffix.lower() == ".pdf":
+                        candidates[str(path)] = ("paper" if name == "paper" else "si", doc.get("sha256"))
+            except (ValueError, OSError, AttributeError):
+                continue
+        for path, (role, frozen_hash) in candidates.items():
+            if role != "paper":
+                continue
+            raw = Path(path).read_bytes()
+            if frozen_hash and hashlib.sha256(raw).hexdigest() != frozen_hash:
+                continue
+            try:
+                info = inspect_file(raw)
+                if identity_check(info, data, "paper", "existing_project_document", False)["status"] == "verified":
+                    self._save(jid, pid, data, role, raw, "local-existing:" + path, {},
+                               discovery="existing_project_profile", binding="existing_project_document")
+                    self.store.event(jid, "existing_project_cache_hit", {"path": path, "role": role}, pid)
+                    break
+            except Exception:
+                continue
+
+    def _try(self, jid, pid, paper, item, net, browser, blocked):
+        self.checkpoint(jid)
+        try:
+            data, final, headers = self._get(item["url"], net, browser)
+            # Attachment links can themselves lead to a supplement landing page.
+            if not data[:1024].lstrip().startswith(b"%PDF-") and not zipfile.is_zipfile(io.BytesIO(data)):
+                page = Page(data.decode("utf-8", errors="replace"), final)
+                child_doi = next(iter(page.meta.get("citation_doi", [])), "").lower()
+                if item["role"] == "si" and child_doi and paper.get("doi") and child_doi != paper["doi"]:
+                    raise ValueError("SI链接指向另一篇论文，拒绝继承附件关系")
+                links = page.documents()
+                # Never relabel an article PDF as SI just because it occurs on a supplement landing page.
+                links = [l for l in links if l["role"] == item["role"] or
+                         (l["text"] == "embedded document" and not page.meta.get("citation_doi"))]
+                for child in links[:5]:
+                    self.checkpoint(jid)
+                    child_data, child_url, child_headers = self._get(child["url"], net, browser)
+                    self._save(jid, pid, paper, item["role"], child_data, child_url, child_headers,
+                               discovery=item.get("discovery_url", item["url"]), binding=item["binding"], parent_verified=item.get("parent_verified", False), label=child.get("text"))
+                if not links:
+                    raise ValueError("下载链接返回HTML，未找到文件")
+                return
+            self._save(jid, pid, paper, item["role"], data, final, headers,
+                       discovery=item.get("discovery_url", item["url"]), binding=item["binding"], parent_verified=item.get("parent_verified", False), label=item.get("text"))
+        except Interrupted:
+            raise
+        except AccessBlocked as exc:
+            blocked.append({"url": exc.url, "reason": exc.reason})
+        except Exception as exc:
+            self.store.event(jid, "file_failed", {"url": item["url"], "role": item["role"], "reason": str(exc)[:400]}, pid)
+
+    def _save(self, jid, pid, paper, role, data, final, headers, *, discovery, binding, parent_verified=False, label=None):
+        info = inspect_file(data)
+        if role == "paper" and info["type"] != "application/pdf":
+            raise ValueError("正文必须为PDF")
+        sha = hashlib.sha256(data).hexdigest()
+        opposite = [a for a in self.store.assets(pid) if a["sha256"] == sha and a["role"] != role]
+        if opposite and role == "si":
+            raise ValueError("该文件与正文哈希相同，不能登记为SI")
+        if opposite and role == "paper":
+            for asset in opposite:
+                meta = asset["data"]
+                meta["prior_identity"] = meta["identity"]
+                meta["identity"] = {**meta["identity"], "status": "conflict", "reason": "文件与正文相同，原SI角色不成立"}
+                self.store.execute("UPDATE assets SET data=? WHERE id=?", (encode(meta), asset["id"]))
+                self.store.event(jid, "asset_role_conflict", {"asset_id": asset["id"], "prior_identity": meta["prior_identity"]}, pid)
+        folder = self.store.root / "files"
+        folder.mkdir(exist_ok=True)
+        target = folder / (sha + info["extension"])
+        if not target.exists():
+            tmp = folder / (sha + ".part")
+            tmp.write_bytes(data)
+            tmp.replace(target)
+        elif hashlib.sha256(target.read_bytes()).hexdigest() != sha:
+            raise ValueError("已有文件哈希漂移")
+        identity = identity_check(info, paper, role, binding, parent_verified)
+        metadata = {"discovery_url": discovery, "final_url": final, "retrieved_at": now(), "sha256": sha,
+                    "content_type": info["type"], "reported_content_type": headers.get("content-type"),
+                    "pages": info["pages"], "bytes": len(data), "identity": identity,
+                    "version": "unspecified", "version_confirmed": False, "source_link_text": label,
+                    "parent_identity_verified": parent_verified,
+                    "attachment_kind": "peer_review" if label and re.search("peer review", label, re.I) else "source_data" if label and re.search("source data", label, re.I) else "supporting_information" if role == "si" else None}
+        aid = self.store.add_asset(pid, role, sha, target, metadata)
+        self.store.event(jid, "file_saved", {"asset_id": aid, "role": role, "sha256": sha, "identity": identity["status"], "url": final}, pid)
+        return aid
+
+    def import_file(self, pid, role, data, filename):
+        if role not in ("paper", "si"):
+            raise ValueError("role 必须是 paper 或 si")
+        paper = self.store.paper(pid)
+        limit = self.store.job(paper["job_id"])["config"]["max_file_mb"] * 1024 * 1024
+        if len(data) > limit:
+            raise ValueError("文件超过大小限制")
+        aid = self._save(paper["job_id"], pid, paper["data"], role, data, "local-import:" + Path(filename).name, {},
+                         discovery="manual_import", binding="manual_import")
+        paper["data"][role + "_status"] = "verified" if self._has(pid, role) else "needs_review"
+        self.store.update_paper(pid, paper["data"], "needs_review")
+        self.export(paper["job_id"])
+        return aid
+
+    def export(self, jid):
+        directory = self.store.root / "jobs" / jid
+        directory.mkdir(parents=True, exist_ok=True)
+        for paper in self.store.papers(jid):
+            assets = paper["assets"]
+            paper_hashes = {a["sha256"] for a in assets if a["role"] == "paper"}
+            for asset in assets:
+                if asset["data"].get("content_type") == "application/zip" and asset["data"].get("final_url", "").lower().endswith(".xlsx"):
+                    raw = Path(asset["path"]).read_bytes()
+                    if hashlib.sha256(raw).hexdigest() != asset["sha256"]:
+                        raise ValueError("文件哈希发生变化")
+                    info = inspect_file(raw)
+                    if info["extension"] == ".xlsx":
+                        meta = asset["data"]
+                        meta["prior_file_type"] = {"content_type": meta["content_type"], "path": asset["path"]}
+                        meta["content_type"] = info["type"]
+                        target = Path(asset["path"]).with_suffix(".xlsx")
+                        if not target.exists():
+                            target.write_bytes(raw)
+                        self.store.execute("UPDATE assets SET path=?,data=? WHERE id=?", (str(target), encode(meta), asset["id"]))
+                        self.store.event(jid, "asset_type_corrected", {"asset_id": asset["id"], "prior_file_type": meta["prior_file_type"]}, paper["id"])
+                if asset["role"] == "si" and asset["sha256"] in paper_hashes and not asset["data"].get("excluded_from_package"):
+                    meta = asset["data"]
+                    meta["prior_identity"] = meta["identity"]
+                    meta["identity"] = {**meta["identity"], "status": "conflict", "reason": "正文与SI文件相同，已排除该SI角色；保留原登记以供审计"}
+                    meta["excluded_from_package"] = True
+                    self.store.execute("UPDATE assets SET data=? WHERE id=?", (encode(meta), asset["id"]))
+                    self.store.event(jid, "asset_role_corrected", {"asset_id": asset["id"], "prior_identity": meta["prior_identity"]}, paper["id"])
+        papers = self.store.papers(jid)
+        manifest = {"schema": "pme.acquisition.v1", "job_id": jid, "exported_at": now(),
+                    "papers": papers, "chemistry_extraction_started": False, "chemistry_profile_generated": False}
+        with (directory / "manifest.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            atomic_write_json(directory / "manifest.json", manifest)
+        return manifest
+
+    def report(self, jid, agent=None):
+        job = self.store.job(jid)
+        usage_path = self.store.root / "jobs" / jid / "model_usage.json"
+        usage = agent.stats() if agent else json.loads(usage_path.read_text()) if usage_path.exists() else {}
+        return {"id": jid, "status": job["status"], "error": job["error"], "created_at": job["created_at"],
+                "mode": job["config"]["mode"], "topic": job["config"]["topic"], "papers": self.store.papers(jid),
+                "usage": usage, "manifest": str(self.store.root / "jobs" / jid / "manifest.json")}

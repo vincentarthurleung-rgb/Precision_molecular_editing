@@ -1,0 +1,5 @@
+{
+  "original_model_sha256": "914f71d1446244a46fce36cd8a1b915517e7dc42853bf635fb607f0426b18a5d",
+  "relocated_model_sha256": "c0d0359f60156a868497f3d1a332437ae546667ae45f8a83ff7e62b7cbfbeeef",
+  "scope": "Mechanical import relocation only; exact changed file text is required. Subsequent model.py edits yield new cache identity."
+}

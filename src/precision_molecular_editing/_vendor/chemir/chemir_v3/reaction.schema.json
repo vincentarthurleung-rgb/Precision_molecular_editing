@@ -1,0 +1,314 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ChemIR v3 ReactionInstance",
+  "description": "One concrete experimental reaction instance; mechanism annotations are optional. Predictions are stored separately.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "record_type", "reaction_id", "origin", "curation_status", "relationships", "species", "inputs", "operations", "outcome", "mapping", "net_edits", "mechanism", "evidence", "assets", "extensions"],
+  "properties": {
+    "schema_version": {"const": "3.0.0"},
+    "record_type": {"const": "reaction_instance"},
+    "reaction_id": {"$ref": "#/$defs/id"},
+    "origin": {"enum": ["literature", "lab", "schema_fixture"]},
+    "curation_status": {"enum": ["draft", "reviewed", "issue_data"]},
+    "relationships": {
+      "type": "object", "additionalProperties": false,
+      "required": ["method_ids", "route_id", "replicate_of", "substrate_group_id"],
+      "properties": {
+        "method_ids": {"$ref": "#/$defs/ids"},
+        "route_id": {"type": ["string", "null"]},
+        "replicate_of": {"type": ["string", "null"]},
+        "substrate_group_id": {"type": ["string", "null"]}
+      }
+    },
+    "species": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/species"}},
+    "inputs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/input"}},
+    "operations": {"type": "array", "items": {"$ref": "#/$defs/operation"}},
+    "outcome": {"$ref": "#/$defs/outcome"},
+    "mapping": {"$ref": "#/$defs/mapping"},
+    "net_edits": {"type": "array", "items": {"$ref": "#/$defs/net_edit"}},
+    "mechanism": {
+      "type": "object", "additionalProperties": false,
+      "required": ["status", "pathways"],
+      "properties": {
+        "status": {"enum": ["unannotated", "partial", "annotated"]},
+        "pathways": {"type": "array", "items": {"$ref": "#/$defs/pathway"}}
+      }
+    },
+    "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evidence"}},
+    "assets": {"type": "array", "items": {"$ref": "#/$defs/asset"}},
+    "extensions": {"type": "object", "description": "Namespaced project extensions; excluded from default training inputs."}
+  },
+  "$defs": {
+    "id": {"type": "string", "minLength": 1},
+    "ids": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+    "maps": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 1}},
+    "claim": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "evidence_ids", "availability"],
+      "properties": {
+        "kind": {"enum": ["observed", "derived", "computed", "author_proposed", "project_inferred", "unknown"]},
+        "evidence_ids": {"$ref": "#/$defs/ids"},
+        "availability": {"enum": ["pre_experiment", "post_experiment", "unknown"]},
+        "note": {"type": "string"}
+      },
+      "allOf": [{"if": {"properties": {"kind": {"not": {"const": "unknown"}}}}, "then": {"properties": {"evidence_ids": {"minItems": 1}}}}]
+    },
+    "quantity": {
+      "type": "object", "additionalProperties": false,
+      "required": ["status", "value", "unit", "relation", "claim"],
+      "properties": {
+        "status": {"enum": ["known", "not_reported", "not_measured", "not_applicable", "unresolved"]},
+        "value": {"type": ["number", "null"]},
+        "unit": {"type": ["string", "null"]},
+        "relation": {"enum": ["eq", "lt", "le", "gt", "ge", null]},
+        "claim": {"$ref": "#/$defs/claim"},
+        "uncertainty": {"type": ["number", "null"], "minimum": 0}
+      },
+      "allOf": [{
+        "if": {"properties": {"status": {"const": "known"}}},
+        "then": {"properties": {"value": {"type": "number"}, "unit": {"type": "string", "minLength": 1}, "relation": {"type": "string"}}},
+        "else": {"properties": {"value": {"type": "null"}, "unit": {"type": "null"}, "relation": {"type": "null"}}}
+      }]
+    },
+    "species": {
+      "type": "object", "additionalProperties": false,
+      "required": ["species_id", "name", "structure_status", "smiles", "mapped_smiles", "claim"],
+      "properties": {
+        "species_id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string", "minLength": 1},
+        "naming": {"$ref": "#/$defs/naming"},
+        "structure_id": {"oneOf": [{"$ref": "#/$defs/structure_id"}, {"type": "null"}]},
+        "structure_status": {"enum": ["known", "unresolved", "not_reported"]},
+        "smiles": {"type": ["string", "null"], "minLength": 1},
+        "mapped_smiles": {"type": ["string", "null"], "minLength": 1},
+        "mapping_claim": {"$ref": "#/$defs/claim", "description": "Separate evidence/availability of atom-map annotation from plain chemical identity."},
+        "claim": {"$ref": "#/$defs/claim"}
+      },
+      "allOf": [{
+        "if": {"properties": {"structure_status": {"const": "known"}}},
+        "then": {"properties": {"smiles": {"type": "string"}}},
+        "else": {"properties": {"smiles": {"type": "null"}, "mapped_smiles": {"type": "null"}}}
+      }]
+    },
+    "naming": {
+      "type": "object", "additionalProperties": false,
+      "required": ["preferred_name", "preferred_name_type", "original_names", "aliases", "claim"],
+      "properties": {
+        "preferred_name": {"type": "string", "minLength": 1},
+        "preferred_name_type": {"enum": ["common", "systematic", "descriptive"]},
+        "original_names": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["value", "evidence_ids"],
+          "properties": {"value": {"type": "string", "minLength": 1}, "evidence_ids": {"$ref": "#/$defs/ids", "minItems": 1}}
+        }},
+        "aliases": {"type": "array", "uniqueItems": true, "items": {
+          "type": "object", "additionalProperties": false, "required": ["value", "kind", "language"],
+          "properties": {
+            "value": {"type": "string", "minLength": 1},
+            "kind": {"enum": ["abbreviation", "formula", "translated_name", "synonym", "source_label"]},
+            "language": {"enum": ["zh", "en", "und"]}
+          }
+        }},
+        "claim": {"$ref": "#/$defs/claim"}
+      }
+    },
+    "structure_id": {
+      "type": "object", "additionalProperties": false,
+      "required": ["scheme", "value", "toolkit_version"],
+      "properties": {
+        "scheme": {"const": "rdkit_canonical_isomeric_smiles_sha256"},
+        "value": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "toolkit_version": {"type": "string", "minLength": 1}
+      }
+    },
+    "input": {
+      "type": "object", "additionalProperties": false,
+      "required": ["input_id", "species_id", "roles", "amounts", "claim"],
+      "properties": {
+        "input_id": {"$ref": "#/$defs/id"}, "species_id": {"$ref": "#/$defs/id"},
+        "roles": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["substrate", "reactant", "reagent", "catalyst", "ligand", "solvent", "additive", "internal_standard", "other"]}},
+        "amounts": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "quantity", "relative_to_input_id"],
+          "properties": {
+            "kind": {"enum": ["mass", "volume", "moles", "equivalents", "concentration", "loading"]},
+            "quantity": {"$ref": "#/$defs/quantity"},
+            "relative_to_input_id": {"type": ["string", "null"]}
+          }
+        }},
+        "claim": {"$ref": "#/$defs/claim"}
+      }
+    },
+    "operation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operation_id", "sequence", "kind", "input_ids", "parameters", "claim"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/id"}, "sequence": {"type": "integer", "minimum": 1},
+        "kind": {"enum": ["charge", "add", "hold", "heat", "cool", "irradiate", "electrolyze", "quench", "workup", "other"]},
+        "input_ids": {"$ref": "#/$defs/ids"},
+        "parameters": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["name", "quantity"],
+          "properties": {"name": {"$ref": "#/$defs/id"}, "quantity": {"$ref": "#/$defs/quantity"}}
+        }},
+        "settings": {"type": "object", "additionalProperties": {"type": ["string", "boolean"]}},
+        "note": {"type": "string"}, "claim": {"$ref": "#/$defs/claim"}
+      }
+    },
+    "measurement": {
+      "type": "object", "additionalProperties": false,
+      "required": ["measurement_id", "kind", "species_ids", "quantity", "basis_input_id", "basis", "scope", "analysis"],
+      "properties": {
+        "measurement_id": {"$ref": "#/$defs/id"},
+        "kind": {"enum": ["yield", "conversion", "recovery", "purity", "regio_ratio", "diastereo_ratio", "ee", "detection_limit", "other"]},
+        "species_ids": {"$ref": "#/$defs/ids"}, "quantity": {"$ref": "#/$defs/quantity"},
+        "basis_input_id": {"type": ["string", "null"]},
+        "basis": {"enum": ["isolated", "NMR", "GC", "LC", "other", "unknown"]},
+        "scope": {"enum": ["single_product", "combined_products", "reaction"]},
+        "analysis": {"type": ["string", "null"]},
+        "time_since_start": {"oneOf": [{"$ref": "#/$defs/quantity"}, {"type": "null"}]}
+      }
+    },
+    "outcome": {
+      "type": "object", "additionalProperties": false,
+      "required": ["experiment_status", "target_status", "target_species_ids", "observed", "findings", "measurements", "claim"],
+      "properties": {
+        "experiment_status": {"enum": ["performed", "unclear"]},
+        "target_status": {"enum": ["detected", "not_detected", "not_assessed", "unknown"]},
+        "target_species_ids": {"$ref": "#/$defs/ids"},
+        "observed": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["species_id", "role", "claim"],
+          "properties": {
+            "species_id": {"$ref": "#/$defs/id"},
+            "role": {"enum": ["target", "side_product", "recovered_input", "unassigned"]},
+            "claim": {"$ref": "#/$defs/claim"}
+          }
+        }},
+        "findings": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["code", "claim"],
+          "properties": {
+            "code": {"enum": ["incomplete_conversion", "competitive_product", "decomposition", "functional_group_changed", "isomer_mixture", "other"]},
+            "claim": {"$ref": "#/$defs/claim"}
+          }
+        }},
+        "measurements": {"type": "array", "items": {"$ref": "#/$defs/measurement"}},
+        "claim": {"$ref": "#/$defs/claim"}
+      }
+    },
+    "mapping": {
+      "type": "object", "additionalProperties": false,
+      "required": ["status", "reaction_smiles", "input_species_ids", "product_species_ids", "missing_reason", "claim"],
+      "properties": {
+        "status": {"enum": ["proposed", "reviewed", "unavailable"]},
+        "reaction_smiles": {"type": ["string", "null"], "pattern": "^.+>>.+$"},
+        "input_species_ids": {"$ref": "#/$defs/ids"}, "product_species_ids": {"$ref": "#/$defs/ids"},
+        "missing_reason": {"type": ["string", "null"]}, "claim": {"$ref": "#/$defs/claim"}
+      },
+      "allOf": [{
+        "if": {"properties": {"status": {"const": "unavailable"}}},
+        "then": {"properties": {"reaction_smiles": {"type": "null"}, "missing_reason": {"type": "string", "minLength": 1}, "input_species_ids": {"maxItems": 0}, "product_species_ids": {"maxItems": 0}}},
+        "else": {"properties": {"reaction_smiles": {"type": "string"}, "input_species_ids": {"minItems": 1}, "product_species_ids": {"minItems": 1}, "missing_reason": {"type": "null"}}}
+      }]
+    },
+    "bond": {
+      "type": "object", "additionalProperties": false, "required": ["atom_maps", "order"],
+      "properties": {
+        "atom_maps": {"type": "array", "minItems": 2, "maxItems": 2, "uniqueItems": true, "items": {"type": "integer", "minimum": 1}},
+        "order": {"enum": ["single", "double", "triple", "aromatic", "dative", "other"]}
+      }
+    },
+    "net_edit": {
+      "type": "object", "additionalProperties": false,
+      "required": ["edit_id", "substrate_species_ids", "product_species_ids", "removed_atom_maps", "introduced_atom_maps", "broken_bonds", "formed_bonds", "changed_bonds", "atom_property_changes", "claim"],
+      "properties": {
+        "edit_id": {"$ref": "#/$defs/id"},
+        "substrate_species_ids": {"$ref": "#/$defs/ids"}, "product_species_ids": {"$ref": "#/$defs/ids"},
+        "removed_atom_maps": {"$ref": "#/$defs/maps"}, "introduced_atom_maps": {"$ref": "#/$defs/maps"},
+        "broken_bonds": {"type": "array", "items": {"$ref": "#/$defs/bond"}},
+        "formed_bonds": {"type": "array", "items": {"$ref": "#/$defs/bond"}},
+        "transferred_bonds": {"type": "array", "items": {"$ref": "#/$defs/bond"}, "description": "Bonds retained from another mapped input fragment and newly attached to the selected substrate; not newly formed reaction bonds."},
+        "changed_bonds": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["before", "after"],
+          "properties": {"before": {"$ref": "#/$defs/bond"}, "after": {"$ref": "#/$defs/bond"}}
+        }},
+        "atom_property_changes": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["atom_map", "property", "before", "after"],
+          "properties": {
+            "atom_map": {"type": "integer", "minimum": 1},
+            "property": {"enum": ["formal_charge", "explicit_hydrogens", "radical_electrons", "stereochemistry", "isotope"]},
+            "before": {"type": ["string", "integer", "null"]}, "after": {"type": ["string", "integer", "null"]}
+          }
+        }},
+        "claim": {"$ref": "#/$defs/claim"}
+      }
+    },
+    "site": {
+      "type": "object", "additionalProperties": false,
+      "required": ["species_id", "atom_maps", "bond_atom_maps"],
+      "properties": {
+        "species_id": {"$ref": "#/$defs/id"}, "atom_maps": {"$ref": "#/$defs/maps"},
+        "bond_atom_maps": {"type": "array", "uniqueItems": true, "items": {
+          "type": "array", "minItems": 2, "maxItems": 2, "uniqueItems": true, "items": {"type": "integer", "minimum": 1}
+        }}
+      },
+      "anyOf": [{"properties": {"atom_maps": {"minItems": 1}}}, {"properties": {"bond_atom_maps": {"minItems": 1}}}]
+    },
+    "interaction": {
+      "type": "object", "additionalProperties": false,
+      "required": ["interaction_id", "actor_species_ids", "actor_sites", "target_sites", "role", "claim"],
+      "properties": {
+        "interaction_id": {"$ref": "#/$defs/id"}, "actor_species_ids": {"$ref": "#/$defs/ids"},
+        "actor_sites": {"type": "array", "items": {"$ref": "#/$defs/site"}},
+        "target_sites": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/site"}},
+        "role": {"enum": ["activation", "atom_donation", "nucleophilic_attack", "electrophilic_attack", "proton_transfer", "electron_transfer", "leaving", "coordination", "stabilization", "other", "unknown"]},
+        "explanation": {"type": "string"}, "claim": {"$ref": "#/$defs/claim"}
+      }
+    },
+    "step": {
+      "type": "object", "additionalProperties": false,
+      "required": ["step_id", "input_species_ids", "output_species_ids", "operation_ids", "interactions", "events", "next_step_ids", "barrier", "claim"],
+      "properties": {
+        "step_id": {"$ref": "#/$defs/id"}, "input_species_ids": {"$ref": "#/$defs/ids"}, "output_species_ids": {"$ref": "#/$defs/ids"}, "operation_ids": {"$ref": "#/$defs/ids"},
+        "interactions": {"type": "array", "items": {"$ref": "#/$defs/interaction"}},
+        "events": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["kind", "sites", "claim"],
+          "properties": {
+            "kind": {"enum": ["bond_break", "bond_form", "bond_order_change", "atom_transfer", "proton_transfer", "electron_transfer", "coordination", "other", "unknown"]},
+            "sites": {"type": "array", "items": {"$ref": "#/$defs/site"}}, "claim": {"$ref": "#/$defs/claim"}
+          }
+        }},
+        "next_step_ids": {"$ref": "#/$defs/ids"},
+        "barrier": {"oneOf": [{"$ref": "#/$defs/quantity"}, {"type": "null"}]},
+        "claim": {"$ref": "#/$defs/claim"}
+      }
+    },
+    "pathway": {
+      "type": "object", "additionalProperties": false,
+      "required": ["pathway_id", "purpose", "entry_step_ids", "steps", "claim"],
+      "properties": {
+        "pathway_id": {"$ref": "#/$defs/id"}, "purpose": {"enum": ["target", "competing", "unknown"]},
+        "entry_step_ids": {"$ref": "#/$defs/ids"},
+        "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}},
+        "claim": {"$ref": "#/$defs/claim"}
+      }
+    },
+    "evidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["evidence_id", "source_type", "source", "locator", "evidence_type", "verification"],
+      "properties": {
+        "evidence_id": {"$ref": "#/$defs/id"},
+        "source_type": {"enum": ["publication", "supporting_information", "lab_record", "computation", "project_note", "chemical_database", "synthetic_fixture"]},
+        "source": {"type": "string", "minLength": 1}, "locator": {"type": "string", "minLength": 1},
+        "evidence_type": {"enum": ["product_characterization", "yield_analysis", "control_experiment", "intermediate_characterization", "isotope_labeling", "kinetics", "calculation", "author_discussion", "curator_annotation", "identity_reference", "other"]},
+        "verification": {"enum": ["unverified", "checked_against_source", "synthetic"]},
+        "details": {"type": "string"}
+      }
+    },
+    "asset": {
+      "type": "object", "additionalProperties": false, "required": ["path", "kind", "species_ids", "red_atom_maps", "blue_atom_maps"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1}, "kind": {"enum": ["reaction_svg", "molecule_svg", "source_image", "other"]},
+        "species_ids": {"$ref": "#/$defs/ids"}, "red_atom_maps": {"$ref": "#/$defs/maps"}, "blue_atom_maps": {"$ref": "#/$defs/maps"}
+      }
+    }
+  }
+}

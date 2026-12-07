@@ -1,0 +1,9 @@
+{
+  "root": "outputs/downloads",
+  "mode": "papers",
+  "inputs": ["10.1038/s41467-026-71886-y"],
+  "agent_enabled": false,
+  "allow_fake_ip_dns": true,
+  "fallback_enabled": true,
+  "fallback_url": "https://sci-hub.st"
+}

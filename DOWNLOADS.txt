@@ -1,0 +1,101 @@
+论文下载模块：第一阶段
+
+项目：/home/vincent/project/Precision_molecular_editing
+本阶段只下载、核对和登记文献，不启动实验提取，不修改ChemIR数据库。
+
+一、启动界面
+
+cd /home/vincent/project/Precision_molecular_editing
+./run.sh configs/downloads.json download-ui
+
+浏览器打开 http://127.0.0.1:8765 。服务默认只监听本机。
+界面包括新建任务、任务列表、文献库、设置。
+已有服务占用8765时直接打开页面，不必重复启动。
+
+二、使用方法
+
+论文清单：每行输入一篇论文的DOI、完整标题或链接，可混合输入。
+先点“预览范围”检查去重和预算；预览不联网、不调用模型、不写文件。
+点“创建下载任务”开始；每批默认最多5篇。超过上限的条目保留排队，手动继续处理下一批。
+
+主题检索：输入主题或检索式，先展示Scholar候选，勾选后下载。
+模型关闭时使用原始主题检索。Scholar无结果或触发访问限制时不编造检索结果。
+标题通过Crossref精确标题匹配解析DOI；同名或无精确匹配时保留候选信息，不做模糊身份确认。
+
+下载顺序默认：本地已有文件 -> Scholar全文及All versions -> 出版社 -> 配置的Sci-Hub来源。
+备用来源仅在公开来源未取得已核对正文后触发。不搜索或自动轮换镜像。
+正文与SI分别处理；正文获取失败仍保留已获得的SI。未找到SI不等于论文没有SI。
+正文及SI支持PDF，SI还支持ZIP和XLSX附件；不会把HTML错误页保存成PDF。
+附件保留原始链接文字；透明同行评审文件和Source Data可作为附件保留，不当成正文。
+
+遇到验证码或登录：任务保存受阻地址和快照。先暂停并等待当前请求结束，
+在操作记录中点击“打开独立浏览器，人工处理”。需要可用的Linux图形桌面/DISPLAY。
+用户在独立浏览器内完成操作并关闭所有窗口后，点“继续／重试”。
+自动化不解决验证码，不关闭TLS验证，不绕过访问限制。
+人工浏览器只使用该任务独立profile，不读取日常浏览器登录状态。
+无图形桌面时可从文献库的“导入正文／导入SI”补入本地文件。
+
+三、DeepSeek配置与预算
+
+下载Agent默认关闭。后续将DEEPSEEK_API_KEY配置到本项目.env，再在设置中启用。
+本模块不需要你在聊天或网页中粘贴密钥；界面仅显示是否已配置。
+不要覆盖.env中的其他设置。文件应保持0600权限，不提交、不打包。
+Agent仅通过项目自有DeepSeek客户端调用；不会自动切换到其他供应商。
+
+默认模型deepseek-flash；每任务最多10次调用、30,000 tokens，可在设置调整。
+“每批”预算实际绑定持久任务ID：断点继续不会重置已消耗的额度。
+设置修改影响新任务和下一次手动继续，运行中的请求不会被重新派发。
+达到额度保存进度；未知结果的已发送调用不自动重复，需检查agent_v1/model_ledger.json。
+模型根据受限JSON接口整理检索词、选择已观察到的链接；不执行模型生成的代码。
+本版本没有实测计费金额，界面区分已报告token用量与缺失用量。
+
+四、配置与CLI
+
+./run.sh configs/downloads.json download-dry-run
+./run.sh configs/downloads_example.json download-run
+./run.sh configs/downloads_example.json download-run
+
+重复运行相同配置复用任务ID，跳过已完成且哈希有效的文件；中断任务从未完成条目继续。
+已取消／暂停任务再次运行会继续。缺失SI、失败来源可在界面显式重试。
+相同配置再次运行不会重新派发已完成任务的下载或模型调用。
+修改输入或配置会创建新任务；已核对文件仍可通过DOI和哈希复用。
+主题检索CLI返回待选择状态后，在同一文献库的界面完成勾选。
+
+configs/downloads.json是界面的日常配置；configs/downloads_example.json是已用于真实验证的论文示例。
+支持inputs中的对象形式：
+{"doi":"10.1038/s41467-025-62547-7", "title":"可选精确标题", "url":"可选正文链接", "si_urls":["可选SI链接"]}
+用户提供的SI地址本身不等于附件关系已核实。缺乏身份依据的文件仍待核对。
+
+当前网络使用198.18.0.0/15的代理Fake-IP DNS，因此随附配置显式启用allow_fake_ip_dns。
+换到普通DNS网络可以关闭；该设置不允许直接访问198.18.*字面IP、127.0.0.1、内网或其他保留地址。
+HTTP(S)代理可在设置中填写，也支持HTTP客户端的标准环境代理；Chromium请使用显式proxy配置。
+
+五、输出和复核边界
+
+outputs/downloads/acquisition.sqlite3：独立任务、论文、文件与操作记录。
+outputs/downloads/files/：以SHA256命名的文件，不覆盖已有版本。
+outputs/downloads/jobs/<任务ID>/manifest.json：文献包入口，含文件路径、来源、哈希、身份和版本状态。
+outputs/downloads/jobs/<任务ID>/model_usage.json：实际模型用量。
+outputs/downloads/jobs/<任务ID>/agent_v1/：独立模型缓存、调用账本和原始响应。
+outputs/downloads/jobs/<任务ID>/browser/：独立浏览器profile、页面快照和受阻截图。
+
+verified表示程序完成文献身份检查，不表示人工审核通过。human_reviewed始终为false。
+DOI、标题或第一作者信息不足／冲突时保留needs_review/conflict。
+PDF可解析不等于文献内容或化学结构正确。
+正文与SI相同哈希不能计作两类有效文件；错误角色登记可排除，但保留原登记和修正事件。
+版本未从原文明确确认时记录unspecified，不将作者稿和出版版本默认为相同文件。
+manifest不是ChemIR记录，也不会自动生成新论文的提取适配配置。
+
+六、安装和维护
+
+当前环境已安装下载依赖及项目内Chromium。
+重新安装可运行：bash scripts/setup_downloads.sh
+安装脚本只使用项目work/venv和work/download_browser；不要求启动C.O.D.E.。
+缺少Linux系统库时Chromium会给出具体启动错误，脚本不会自动修改系统包。
+实测依赖版本见requirements-downloads-tested.txt。
+
+测试：work/venv/bin/python -m pytest -q -rs
+验证结果：outputs/download_validation/VALIDATION.txt
+
+浏览器任务隔离和快照思路参考：https://github.com/citrolabs/ego-lite
+本模块自行实现Python适配层，没有复制ego浏览器二进制或引入C.O.D.E.依赖。

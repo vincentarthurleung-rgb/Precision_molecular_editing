@@ -1,0 +1,14 @@
+# Generate the real ignored configuration with scripts/prepare_cloudflare.py.
+tunnel: REPLACE_WITH_TUNNEL_UUID
+credentials-file: /absolute/project/work/cloudflare/tunnel.json
+ingress:
+  - hostname: research.example.com
+    service: http://127.0.0.1:8765
+    originRequest:
+      httpHostHeader: research.example.com
+      access:
+        required: true
+        teamName: your-team
+        audTag:
+          - REPLACE_WITH_ACCESS_AUDIENCE
+  - service: http_status:404
