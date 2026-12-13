@@ -1,18 +1,94 @@
 论文下载模块：第一阶段
 
-项目：/home/vincent/project/Precision_molecular_editing
 本阶段只下载、核对和登记文献，不启动实验提取，不修改ChemIR数据库。
 
 一、启动界面
 
-cd /home/vincent/project/Precision_molecular_editing
-./run.sh configs/downloads.json download-ui
+在 Ubuntu/Linux 上执行 git clone <仓库地址> 并进入仓库，或下载 GitHub ZIP 后完整解压。
+进入含有 start.sh 的目录，即使没有 .git 也可以运行
 
-浏览器打开 http://127.0.0.1:8765 。服务默认只监听本机。
-界面包括新建任务、任务列表、文献库、设置。
-已有服务占用8765时直接打开页面，不必重复启动。
+    bash start.sh
 
-二、使用方法
+需要 Python 3.10 及以上和首次安装的网络连接。脚本创建 work/venv，安装依赖和
+work/download_browser 下的 Chromium。它只补齐缺失的 .env（权限 0600）与
+configs/downloads.json，保留已有内容。各设备独立保存数据，不同步下载记录或密钥。
+图形桌面自动打开 http://127.0.0.1:8765 ，也可以手动打开。按 Ctrl+C 停止，
+正在执行的任务会请求暂停，等待当前请求结束。再次启动可在任务列表继续。
+同一端口已有本工作台时直接复用，第二个启动命令随即退出。其他程序占用时请换端口。
+
+    ./start.sh --no-browser --port 8877
+    ./start.sh --config configs/downloads_example.json --setup-only
+    bash scripts/setup_downloads.sh
+    ./start.sh --setup-only --reinstall
+    ./run.sh configs/downloads.json download-ui --port 8877
+
+--port 仅本次有效。--setup-only 安装并自检，不启动服务。安装脚本等同于该选项。
+依赖指纹和导入检查通过后跳过 pip。浏览器版本和系统链接库缓存未变时复用冒烟结果。
+--reinstall 强制重装依赖与 Chromium。若服务正在运行，请先停止服务再重装。
+
+    work/venv/bin/python -m precision_molecular_editing doctor --json
+    work/venv/bin/python -m precision_molecular_editing --config configs/downloads.json doctor --port 8765
+    PYTHONPATH=src python3 -m precision_molecular_editing doctor
+
+doctor 每次实际尝试启动无头 Chromium。返回 1 时检查报告中的依赖、端口与指定配置。
+密钥只显示是否存在。已有 .env 若权限不符，可执行 chmod 600 .env 。
+如缺少 venv，可执行 sudo apt update && sudo apt install -y python3-venv 。
+Chromium 报 missing_system_libs 时，可在根目录执行
+    sudo work/venv/bin/python -m playwright install-deps chromium
+Poppler 和 Tesseract 仅在提取时需要，可执行 sudo apt install -y poppler-utils tesseract-ocr 。
+启动器不会执行 sudo。
+
+Docker Compose 方式（已安装 Docker 与 Compose v2）
+
+    docker compose up -d
+    docker compose logs -f workbench
+    docker compose down
+
+启动后手动打开 http://127.0.0.1:8765 。端口仅映射到本机。停止容器后，
+outputs 和 configs 仍在宿主机。更新源码后执行 docker compose up -d --build 。
+全新源码默认只读挂载空密钥模板。若要启用模型，先在宿主机用
+    test -e .env || install -m 600 .env.example .env
+再编辑 .env。保留模板中的 PME_ENV_FILE=.env 行，旧 .env 需补上此行，
+让 Compose 只读挂载 ./.env 到 /app/.env 。修改后重新创建容器。
+容器内没有图形桌面，遇到验证码请在文献库选择“导入正文”或“导入 SI”。
+请勿让原生服务和容器同时写同一份文献库。
+
+二、精准筛选与人工确认
+
+选择“主题检索”，展开“精准筛选与防杂质规则”，勾选启用。也可在下载配置中加入以下字段
+
+    "triage": {
+      "enabled": true,
+      "target_domain": "molecular_skeletal_editing",
+      "target_bond_edits": ["C-N", "C-O"],
+      "intent_description": "围绕 C-N 或 C-O 键编辑的一手骨架编辑合成实验",
+      "require_si_pdf": true,
+      "require_concrete_yield": true,
+      "auto_approve_high_confidence": true,
+      "dedup_against_reference_db": true,
+      "reference_db_path": "data/reference/reactions.sqlite3"
+    }
+
+参考库可选，路径须位于项目内。未指定或不存在时记录 skipped_not_configured。
+查重只比较可识别的 DOI，无法从目录名推断标识。主题模式合并 OpenAlex、
+Crossref 和 Europe PMC 结果，不足时补充 Scholar。单个来源失败可在任务操作记录查看。
+启用筛选的论文清单也会先做初筛。专利、综述等硬拦截记录不可通过手动勾选绕过。
+
+启用 DeepSeek 后，两个阶段与下载 Agent 共用同一任务的调用及 token 预算。
+初筛使用标题、摘要等元数据，全文检查需安装 poppler-utils，模型抽样限正文前 2 页
+和 SI 前 3 页，每页最多 2200 个字符。默认自动放行阈值为 0.85，需匹配目标键并有可核对的原文。
+未启用模型、缺少摘要或产率可能仅见于图表时，在“边界待确认”核对证据。
+预算用完时可在设置中提高额度，再从任务列表点击“继续／重试”。
+
+下载前放行后进入下载队列，在任务详情点击“继续／重试”执行。下载后缺少 SI 可从
+文献库导入，再点击“继续／重试”复核。人工放行会记录备注和覆盖事件，
+请在放行前核对缺失项。缺少身份已核实的可读正文时禁止放行。
+任务详情中的“查看可抽取清单”只列出已放行且文件哈希仍匹配的文献。
+后续抽取只应读取 /api/jobs/{jid}/eligible-manifest 或任务目录的 eligible-manifest.json，
+导入前应再次校验哈希。原 manifest.json 包含所有记录，包括已拦截文献。
+进入清单不会自动执行抽取，也不会将任何 ChemIR 记录改为 reviewed。
+
+三、普通模式使用方法
 
 论文清单：每行输入一篇论文的DOI、完整标题或链接，可混合输入。
 先点“预览范围”检查去重和预算；预览不联网、不调用模型、不写文件。
@@ -35,7 +111,7 @@ cd /home/vincent/project/Precision_molecular_editing
 人工浏览器只使用该任务独立profile，不读取日常浏览器登录状态。
 无图形桌面时可从文献库的“导入正文／导入SI”补入本地文件。
 
-三、DeepSeek配置与预算
+四、DeepSeek配置与预算
 
 下载Agent默认关闭。后续将DEEPSEEK_API_KEY配置到本项目.env，再在设置中启用。
 本模块不需要你在聊天或网页中粘贴密钥；界面仅显示是否已配置。
@@ -49,7 +125,7 @@ Agent仅通过项目自有DeepSeek客户端调用；不会自动切换到其他�
 模型根据受限JSON接口整理检索词、选择已观察到的链接；不执行模型生成的代码。
 本版本没有实测计费金额，界面区分已报告token用量与缺失用量。
 
-四、配置与CLI
+五、配置与CLI
 
 ./run.sh configs/downloads.json download-dry-run
 ./run.sh configs/downloads_example.json download-run
@@ -66,11 +142,13 @@ configs/downloads.json是界面的日常配置；configs/downloads_example.json�
 {"doi":"10.1038/s41467-025-62547-7", "title":"可选精确标题", "url":"可选正文链接", "si_urls":["可选SI链接"]}
 用户提供的SI地址本身不等于附件关系已核实。缺乏身份依据的文件仍待核对。
 
-当前网络使用198.18.0.0/15的代理Fake-IP DNS，因此随附配置显式启用allow_fake_ip_dns。
-换到普通DNS网络可以关闭；该设置不允许直接访问198.18.*字面IP、127.0.0.1、内网或其他保留地址。
-HTTP(S)代理可在设置中填写，也支持HTTP客户端的标准环境代理；Chromium请使用显式proxy配置。
+普通 VPN 和正常 DNS 保持模板默认的 allow_fake_ip_dns=false。此设置不允许直接访问
+198.18.* 字面 IP、127.0.0.1、内网或其他保留地址。
+HTTP 客户端默认读取 HTTP_PROXY、HTTPS_PROXY、ALL_PROXY 和 NO_PROXY。
+Chromium 对 SOCKS5 和认证代理有限制，可在设置中填写不带凭据的本地 HTTP(S) 代理，
+例如 http://127.0.0.1:7890 。容器中的 127.0.0.1 指向容器自身。
 
-五、输出和复核边界
+六、输出和复核边界
 
 outputs/downloads/acquisition.sqlite3：独立任务、论文、文件与操作记录。
 outputs/downloads/files/：以SHA256命名的文件，不覆盖已有版本。
@@ -86,10 +164,9 @@ PDF可解析不等于文献内容或化学结构正确。
 版本未从原文明确确认时记录unspecified，不将作者稿和出版版本默认为相同文件。
 manifest不是ChemIR记录，也不会自动生成新论文的提取适配配置。
 
-六、安装和维护
+七、安装和维护
 
-当前环境已安装下载依赖及项目内Chromium。
-重新安装可运行：bash scripts/setup_downloads.sh
+强制重新安装可运行：bash scripts/setup_downloads.sh --reinstall
 安装脚本只使用项目work/venv和work/download_browser；不要求启动C.O.D.E.。
 缺少Linux系统库时Chromium会给出具体启动错误，脚本不会自动修改系统包。
 实测依赖版本见requirements-downloads-tested.txt。

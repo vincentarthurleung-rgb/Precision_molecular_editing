@@ -21,12 +21,47 @@ DEFAULTS = {
 }
 
 
+TRIAGE_DEFAULTS = {
+    "enabled": False, "target_domain": "molecular_skeletal_editing",
+    "target_bond_edits": ["C-N", "C-O"],
+    "intent_description": "分子骨架编辑的一手合成实验，关注目标键断裂、重排或单原子置换",
+    "exclude_types": ["review", "perspective", "patent", "computational_only", "editorial", "book_chapter"],
+    "require_concrete_yield": True, "require_si_pdf": True,
+    "auto_approve_high_confidence": True, "dedup_against_reference_db": True,
+    "reference_db_path": None,
+}
+
+
+def triage_profile(raw):
+    if not isinstance(raw, dict) or set(raw) - TRIAGE_DEFAULTS.keys():
+        raise ValueError("筛选规则包含无效字段")
+    profile = {**deepcopy(TRIAGE_DEFAULTS), **raw}
+    for key, default in TRIAGE_DEFAULTS.items():
+        value = profile[key]
+        if isinstance(default, bool) and type(value) is not bool:
+            raise ValueError(f"{key} 必须为布尔值")
+        if isinstance(default, str) and not (isinstance(value, str) and value.strip() and len(value) <= 800):
+            raise ValueError(f"{key} 必须为非空短文本")
+        if isinstance(default, list) and (not isinstance(value, list) or len(value) > 20 or
+                not all(isinstance(v, str) and v.strip() and len(v) <= 50 for v in value)):
+            raise ValueError(f"{key} 必须为短文本数组")
+    path = profile["reference_db_path"]
+    if path is not None:
+        if not isinstance(path, str) or not path.endswith((".sqlite", ".sqlite3", ".db")):
+            raise ValueError("参考库需要项目内 SQLite 文件")
+        if not (PROJECT / path).resolve().is_relative_to(PROJECT):
+            raise ValueError("参考库必须位于项目内")
+    return profile
+
+
 def validate(data):
     cfg = deepcopy(DEFAULTS)
-    unknown = set(data) - set(cfg)
+    unknown = set(data) - set(cfg) - {"triage"}
     if unknown:
         raise ValueError("未知配置项: " + ", ".join(sorted(unknown)))
     cfg.update(data)
+    if "triage" in cfg:
+        cfg["triage"] = triage_profile(cfg["triage"])
     for key in ("agent_enabled", "fallback_enabled", "browser_headless", "allow_fake_ip_dns"):
         if type(cfg[key]) is not bool:
             raise ValueError(f"{key} 必须为布尔值")
@@ -66,4 +101,4 @@ def load(path):
 
 
 def public_settings(cfg):
-    return {k: v for k, v in cfg.items() if k not in ("root", "env_file", "inputs", "topic", "mode")}
+    return {k: v for k, v in cfg.items() if k not in ("root", "env_file", "inputs", "topic", "mode", "triage")}

@@ -22,4 +22,5 @@ case "$CONFIG_PATH" in
   outputs/production/jacs/profile.json|*/outputs/production/jacs/profile.json) CONFIG_PATH="$PROJECT_ROOT/configs/production_jacs.json" ;;
 esac
 COMMAND=${2:-workflow-dry-run}
-exec "$PYTHON_BIN" -P -m precision_molecular_editing --config "$CONFIG_PATH" "$COMMAND"
+export PYTHONSAFEPATH=1
+exec "$PYTHON_BIN" -m precision_molecular_editing --config "$CONFIG_PATH" "$COMMAND" "${@:3}"

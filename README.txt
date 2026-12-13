@@ -1,11 +1,24 @@
 Precision Molecular Editing：独立项目
 
-新增论文下载工作台：./run.sh configs/downloads.json download-ui
-本地页面：http://127.0.0.1:8765
+Ubuntu/Linux 快速开始（Python 3.10 及以上）
+
+用 git clone <仓库地址> 获取源码并进入项目目录，或从 GitHub 下载 ZIP，
+完整解压后进入含有 pyproject.toml 的文件夹。执行
+
+    bash start.sh
+
+首次启动需要联网安装依赖和 Chromium。图形桌面会自动打开 http://127.0.0.1:8765 。
+纯终端可用 ./start.sh --no-browser 。按 Ctrl+C 停止服务。再次启动会识别已有实例。
+已有 Docker Compose 的设备也可直接执行 docker compose up -d ，再手动打开上述网址。
+每台设备独立保存配置、密钥和下载数据。首次启动不需要模型密钥。
+自检、代理、端口、Docker 挂载及故障处理详见 DOWNLOADS.txt 第一节。
+可在主题检索中启用精准筛选，通过“边界待确认”复核证据。可抽取清单和规则详见第二节。
+
+已安装环境也可使用 ./run.sh configs/downloads.json download-ui
 下载模块使用说明：DOWNLOADS.txt（正文/SI获取与登记，不启动实验提取）
 GitHub与Cloudflare维护部署：DEPLOYMENT.txt。远程访问使用Cloudflare Access登录保护。
 
-主目录：/home/vincent/project/Precision_molecular_editing
+以下路径均相对项目根目录。
 专用代码：src/precision_molecular_editing/
 复制后由本项目独立维护的工具：src/precision_molecular_editing/_vendor/
 文献配置：configs/（真实配置文件，非指向其他项目的链接）
@@ -15,8 +28,7 @@ GitHub与Cloudflare维护部署：DEPLOYMENT.txt。远程访问使用Cloudflare 
 模型授权配置：本目录.env，权限0600，已加入.gitignore，不读其他项目.env。
 统一入口：run.sh。没有CODE_ROOT，不扩展其他项目的Python包路径，不导入code_engine。
 
-运行：
-cd /home/vincent/project/Precision_molecular_editing
+已有本地科学配置和原始数据时运行以下提取命令。源码包不含这些私有输入。
 ./run.sh configs/tempo_halogenation_2021.json workflow-dry-run
 ./run.sh configs/tempo_halogenation_2021.json workflow-run
 

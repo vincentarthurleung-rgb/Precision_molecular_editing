@@ -1,0 +1,14 @@
+**
+!Dockerfile
+!pyproject.toml
+!.env.example
+!scripts/bootstrap.py
+!configs/downloads.template.json
+!src/precision_molecular_editing/**
+**/__pycache__/
+**/*.pyc
+**/*.sqlite3*
+**/*.pdf
+**/.env
+**/*.key
+**/*.pem

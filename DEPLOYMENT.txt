@@ -13,8 +13,6 @@ configs/downloads.json是被忽略的机器本地配置；新机器由模板生�
 git clone <私有仓库地址>
 cd Precision_molecular_editing
 bash scripts/setup_downloads.sh
-cp .env.example .env
-chmod 600 .env
 ./run.sh configs/downloads.json download-ui
 
 按需配置DeepSeek，下载Agent默认关闭。不要覆盖旧机器已有.env或数据库。

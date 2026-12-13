@@ -30,6 +30,9 @@ class Store:
                   id TEXT PRIMARY KEY, job_id TEXT REFERENCES jobs(id), work_key TEXT, data TEXT,
                   status TEXT, selected INTEGER DEFAULT 1, updated_at TEXT,
                   UNIQUE(job_id,work_key));
+                CREATE TABLE IF NOT EXISTS triage_decisions (
+                  paper_id TEXT PRIMARY KEY REFERENCES papers(id), status TEXT, updated_at TEXT);
+                CREATE INDEX IF NOT EXISTS triage_status ON triage_decisions(status);
                 CREATE TABLE IF NOT EXISTS events (
                   id INTEGER PRIMARY KEY, job_id TEXT, paper_id TEXT, time TEXT, stage TEXT, data TEXT);
                 CREATE TABLE IF NOT EXISTS assets (
@@ -91,6 +94,21 @@ class Store:
 
     def update_paper(self, pid, data, status):
         self.execute("UPDATE papers SET data=?,status=?,updated_at=? WHERE id=?", (encode(data), status, now(), pid))
+
+    def decide(self, paper, result, *, selected, status, event="triage_decision"):
+        data = dict(paper["data"])
+        previous = data.get("triage", {})
+        data["triage"] = result
+        if previous.get("status") in ("pre_auto_approved", "human_approved"):
+            data["pre_triage"] = previous
+        timestamp = now()
+        with self.connect() as con:
+            con.execute("UPDATE papers SET data=?,selected=?,status=?,updated_at=? WHERE id=?",
+                        (encode(data), int(selected), status, timestamp, paper["id"]))
+            con.execute("INSERT OR REPLACE INTO triage_decisions VALUES(?,?,?)",
+                        (paper["id"], result["status"], timestamp))
+            con.execute("INSERT INTO events(job_id,paper_id,time,stage,data) VALUES(?,?,?,?,?)",
+                        (paper["job_id"], paper["id"], timestamp, event, encode(result)))
 
     def event(self, jid, stage, data, pid=None):
         self.execute("INSERT INTO events(job_id,paper_id,time,stage,data) VALUES(?,?,?,?,?)", (jid, pid, now(), stage, encode(data)))

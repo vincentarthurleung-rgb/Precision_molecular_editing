@@ -2,16 +2,21 @@
 import argparse
 import json
 
-from precision_molecular_editing.pipeline import integrate_snapshot, load_config, run
+from .runtime import doctor, port_number
 
 
 def main():
     parser = argparse.ArgumentParser(description="Precision Molecular Editing: source-bounded ChemIR extraction and repair")
-    parser.add_argument("--config", required=True)
+    parser.add_argument("--config")
     sub = parser.add_subparsers(dest="command", required=True)
+    check = sub.add_parser("doctor", help="检查本地工作台运行环境")
+    check.add_argument("--config", default=argparse.SUPPRESS)
+    check.add_argument("--port", type=port_number)
+    check.add_argument("--json", action="store_true")
     sub.add_parser("dry-run")
     sub.add_parser("run")
-    for name in ("download-dry-run", "download-run", "download-ui"):
+    sub.add_parser("download-ui").add_argument("--port", type=port_number)
+    for name in ("download-dry-run", "download-run"):
         sub.add_parser(name)
     for name in ("source-dry-run", "source-index", "source-extract", "source-export", "source-integrate", "source-run"):
         sub.add_parser(name)
@@ -20,13 +25,17 @@ def main():
     integrate = sub.add_parser("integrate-snapshot")
     integrate.add_argument("--output", required=True)
     args = parser.parse_args()
+    if args.command == "doctor":
+        return doctor(args.config, args.port, args.json)
+    if not args.config:
+        parser.error("该命令需要 --config <path>")
     if args.command.startswith("download-"):
         from .downloads.config import load
         from .downloads.service import Service, preview
         cfg = load(args.config)
         if args.command == "download-ui":
             from .downloads.web import serve
-            serve(args.config)
+            serve(args.config, port=args.port)
             return 0
         if args.command == "download-dry-run":
             result = preview(cfg)
@@ -53,6 +62,7 @@ def main():
         result = source_run(json.loads(Path(args.config).read_text()), args.command)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
+    from .pipeline import integrate_snapshot, load_config, run
     cfg = load_config(args.config)
     result = integrate_snapshot(cfg, target=args.output) if args.command == "integrate-snapshot" else run(cfg, dry_run=args.command == "dry-run")
     print(json.dumps(result, ensure_ascii=False, indent=2))

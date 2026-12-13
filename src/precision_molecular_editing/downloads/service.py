@@ -14,20 +14,12 @@ from .agent import Agent, WaitingModel
 from .browser import Browser
 from .net import AccessBlocked, Network, Page
 from .store import Store, encode, now
+from . import triage as screening
+from .config import triage_profile
+from ..eligibility import gate
+from .discovery import DOI, doi, discover, metadata
 
-DOI = re.compile(r"10\.\d{4,9}/[^\s<>\"?#]+", re.I)
 TERMINAL = {"complete", "needs_review", "partial", "unavailable"}
-
-
-def doi(text):
-    from urllib.parse import unquote
-    m = DOI.search(unquote(text))
-    if not m:
-        return None
-    value = m[0].rstrip(".,;")
-    while value.endswith(")") and value.count(")") > value.count("("):
-        value = value[:-1]
-    return value.lower()
 
 
 def identify(value):
@@ -67,6 +59,7 @@ def preview(cfg):
             "budget": {k: cfg[k] for k in ("max_calls", "max_total_tokens", "agent_enabled")},
             "estimated_tokens": None, "estimated_cost": None,
             "estimate_note": "尚无页面输入，无法可靠估算；不编造费用。",
+            **({"triage": cfg["triage"]} if cfg.get("triage", {}).get("enabled") else {}),
             "network_calls": 0, "model_calls": 0, "files_written": 0}
 
 
@@ -126,8 +119,10 @@ class Service:
         self.cfg, self.store = cfg, Store(cfg["root"])
         self.network_factory, self.browser_factory = network_factory, browser_factory
 
-    def create(self, inputs=None, topic=None, mode=None):
+    def create(self, inputs=None, topic=None, mode=None, triage=None):
         cfg = dict(self.cfg)
+        if triage is not None or "triage" in cfg:
+            cfg["triage"] = triage_profile(triage if triage is not None else cfg["triage"])
         if inputs is not None:
             cfg["inputs"] = inputs
         if topic is not None:
@@ -145,7 +140,7 @@ class Service:
         jid = self.store.create_job(signature, cfg, list(identified.values()))
         if cfg["mode"] == "papers":
             for key, data in identified.items():
-                self.store.add_paper(jid, key, data)
+                self.store.add_paper(jid, key, data, selected=not cfg.get("triage", {}).get("enabled"))
         return jid
 
     def control(self, jid, action):
@@ -156,6 +151,15 @@ class Service:
         if action == "resume":
             self.store.execute("UPDATE papers SET status='queued' WHERE job_id=? AND selected=1 AND status IN ('blocked','waiting_model','failed','budget_stopped','unavailable','partial')", (jid,))
             for p in self.store.papers(jid):
+                decision = p["data"].get("triage", {})
+                if decision.get("status") == "post_borderline" and p["data"].get("pre_triage"):
+                    retry_download = decision["code"] in ("missing_paper", "missing_si")
+                    retry_gate = decision["code"] in ("model_disabled", "invalid_model_result")
+                    if retry_download or retry_gate:
+                        p["data"]["attempted_urls"] = []
+                        self.store.decide(p, p["data"]["pre_triage"], selected=True,
+                                          status="queued" if retry_download else "gate_pending",
+                                          event="triage_recheck_requested")
                 if p["status"] == "queued":
                     p["data"]["attempted_urls"] = []
                     self.store.update_paper(p["id"], p["data"], "queued")
@@ -172,6 +176,8 @@ class Service:
             raise Interrupted(control)
 
     def select(self, jid, ids):
+        if self.store.job(jid)["config"].get("triage", {}).get("enabled"):
+            raise ValueError("筛选任务请通过边界待确认进行裁决")
         known = {p["id"] for p in self.store.papers(jid)}
         if not ids or not set(ids).issubset(known):
             raise ValueError("请选择本任务内的候选论文")
@@ -202,11 +208,14 @@ class Service:
         try:
             self.checkpoint(jid)
             self.store.update_job(jid, "running")
-            if cfg["mode"] == "topic" and not self.store.papers(jid):
+            smart = cfg.get("triage", {}).get("enabled")
+            if smart:
+                self._screen(jid, cfg, net, browser, agent, event)
+            elif cfg["mode"] == "topic" and not self.store.papers(jid):
                 self._search(jid, cfg, net, browser, agent)
                 self.store.update_job(jid, "awaiting_selection")
                 return self.report(jid, agent)
-            if cfg["mode"] == "topic" and not any(p["selected"] for p in self.store.papers(jid)):
+            if not smart and cfg["mode"] == "topic" and not any(p["selected"] for p in self.store.papers(jid)):
                 self.store.update_job(jid, "awaiting_selection")
                 return self.report(jid, agent)
             completed = 0
@@ -214,7 +223,9 @@ class Service:
             for paper in self.store.papers(jid):
                 if not paper["selected"]:
                     continue
-                if paper["status"] in TERMINAL:
+                if smart and paper["data"]["triage"]["status"] not in ("pre_auto_approved", "human_approved"):
+                    continue
+                if not smart and paper["status"] in TERMINAL:
                     if paper["status"] != "complete" or (self._has(paper["id"], "paper") and self._has(paper["id"], "si")):
                         continue
                     paper["data"]["attempted_urls"] = []
@@ -224,8 +235,16 @@ class Service:
                     break
                 self.checkpoint(jid)
                 try:
-                    self._paper(jid, paper, cfg, net, browser, agent)
+                    if not smart or paper["status"] not in ("complete", "gate_pending"):
+                        self._paper(jid, paper, cfg, net, browser, agent)
                     self.checkpoint(jid)
+                    if smart:
+                        current = self.store.paper(paper["id"])
+                        result = gate.evaluate(current["assets"], cfg["triage"], directory, agent)
+                        download_status = current["status"]
+                        if download_status == "gate_pending":
+                            download_status = "complete" if self._has(current["id"], "paper") and self._has(current["id"], "si") else "partial"
+                        self.store.decide(current, result, selected=False, status=download_status)
                 except Interrupted:
                     raise
                 except WaitingModel as exc:
@@ -241,6 +260,8 @@ class Service:
                 completed += 1
             states = {p["status"] for p in self.store.papers(jid) if p["selected"]}
             status = "batch_limit" if deferred else "needs_attention" if states & {"blocked", "failed", "waiting_model", "needs_review", "partial", "unavailable"} else "complete"
+            if smart and not deferred and self.borderline(jid):
+                status = "needs_attention"
             self.store.update_job(jid, status)
         except AccessBlocked as exc:
             event("blocked", {"reason": exc.reason, "url": exc.url})
@@ -256,6 +277,49 @@ class Service:
             self.export(jid)
             atomic_write_json(directory / "model_usage.json", agent.stats())
         return self.report(jid, agent)
+
+    def _screen(self, jid, cfg, net, browser, agent, event):
+        profile = cfg["triage"]
+        if cfg["mode"] == "topic" and not self.store.papers(jid):
+            rows = discover(cfg["topic"], cfg["max_results"], net, browser, event, lambda: self.checkpoint(jid))
+            for data in rows:
+                key = data["doi"] or "title:" + data["title"].casefold()
+                self.store.add_paper(jid, key, data, selected=False)
+        def needs_screening(paper):
+            old = paper["data"].get("triage")
+            return not old or (old["status"] == "pre_borderline" and old["code"] == "model_disabled"
+                               and cfg["agent_enabled"] and agent.configured())
+
+        pending = [p for p in self.store.papers(jid) if needs_screening(p)]
+        if not pending:
+            return
+        known = screening.collected(self.store, jid)
+        known.update(p["data"]["doi"] for p in self.store.papers(jid) if not needs_screening(p) and p["data"].get("doi"))
+        reference, state = screening.reference_dois(profile)
+        event("reference_db_dedup", {"reference_db_dedup": state})
+        survivors = []
+        for paper in pending:
+            self.checkpoint(jid)
+            data = paper["data"]
+            result = screening.hard_filter(data, known, reference, profile["exclude_types"])
+            if not result and (cfg["mode"] == "papers" or (not data.get("abstract") and data.get("doi"))):
+                try:
+                    data = paper["data"] = self.resolve(data, net, screening_enabled=True)
+                except Exception as exc:
+                    event("metadata_unavailable", {"paper_id": paper["id"], "error_type": type(exc).__name__})
+                result = screening.hard_filter(data, known, reference, profile["exclude_types"])
+            if data.get("doi"):
+                known.add(data["doi"])
+            data["reference_db_dedup"] = state
+            if result:
+                self.store.decide(paper, result, selected=False, status=result["status"])
+            else:
+                survivors.append(paper)
+        for paper in survivors:
+            self.checkpoint(jid)
+            result = screening.screen(agent, paper, profile)
+            approved = result["status"] == "pre_auto_approved"
+            self.store.decide(paper, result, selected=approved, status="queued" if approved else result["status"])
 
     def _search(self, jid, cfg, net, browser, agent):
         try:
@@ -286,7 +350,7 @@ class Service:
         if not self.store.papers(jid):
             raise ValueError("未找到可识别的Scholar结果；请检查检索词或浏览器快照")
 
-    def resolve(self, data, net):
+    def resolve(self, data, net, screening_enabled=False):
         data = dict(data)
         if not data.get("doi") and data.get("title") and not data.get("title_lookup_done"):
             query_url = "https://api.crossref.org/works?query.title=" + quote(data["title"]) + "&rows=5"
@@ -311,7 +375,14 @@ class Service:
             data.update(title=resolved_title,
                         authors=message.get("author", []), publisher_url=message.get("URL"),
                         metadata_resolved=True, metadata_source="https://api.crossref.org/works/" + data["doi"])
-            data["metadata_links"] = [{"url": l["URL"], "role": "paper", "binding": "crossref_link"}
+            if screening_enabled:
+                extra = metadata("crossref", message)
+                for key in ("abstract", "venue", "types", "discovery_sources"):
+                    if key in ("discovery_sources", "types"):
+                        data[key] = list(dict.fromkeys(data.get(key, []) + extra[key]))
+                    elif extra[key]:
+                        data[key] = extra[key]
+            data["metadata_links"] = data.get("metadata_links", []) + [{"url": l["URL"], "role": "paper", "binding": "crossref_link"}
                                       for l in message.get("link", []) if l.get("content-type") == "application/pdf"]
         return data
 
@@ -342,7 +413,7 @@ class Service:
         attempted = data.setdefault("attempted_urls", [])
         blocked = []
         model_needed = False
-        landing_urls = [data.get("url"), data.get("publisher_url")]
+        landing_urls = [data.get("url"), data.get("publisher_url"), *data.get("urls", [])]
         # Explicit SI addresses remain unverified until their identity can be established.
         for url in data.get("si_urls", []):
             self._try(jid, pid, data, {"url": url, "role": "si", "binding": "user_supplied"}, net, browser, blocked)
@@ -593,9 +664,88 @@ class Service:
         aid = self._save(paper["job_id"], pid, paper["data"], role, data, "local-import:" + Path(filename).name, {},
                          discovery="manual_import", binding="manual_import")
         paper["data"][role + "_status"] = "verified" if self._has(pid, role) else "needs_review"
-        self.store.update_paper(pid, paper["data"], "needs_review")
+        if paper["data"].get("triage", {}).get("status") == "post_borderline" and paper["data"].get("pre_triage"):
+            previous = paper["data"]["pre_triage"]
+            self.store.decide(paper, previous, selected=True, status="gate_pending", event="triage_recheck_requested")
+        else:
+            self.store.update_paper(pid, paper["data"], "needs_review")
         self.export(paper["job_id"])
         return aid
+
+    def borderline(self, jid=None):
+        sql = """SELECT p.* FROM triage_decisions t JOIN papers p ON t.paper_id=p.id
+                 WHERE t.status IN ('pre_borderline','post_borderline')"""
+        rows = self.store.query(sql + (" AND p.job_id=?" if jid else ""), (jid,) if jid else ())
+        result = []
+        for row in rows:
+            data = json.loads(row["data"])
+            report = data["triage"]
+            files = [{"role": a["role"], "url": "/api/files/" + a["id"] + "?inline=true",
+                      "identity": a["data"]["identity"]["status"]} for a in self.store.assets(row["id"])
+                     if a["data"]["content_type"] == "application/pdf"]
+            result.append({"paper_id": row["id"], "job_id": row["job_id"], "title": data.get("title"),
+                           "doi": data.get("doi"), "abstract": data.get("abstract"), "files": files,
+                           "triage_stage": report["status"].split("_")[0], "reason": report["reason"],
+                           "code": report["code"], "evidence_quotes": report.get("evidence_quotes", []),
+                           "yield_signal_hits": report.get("yield_signal_hits", []),
+                           "missing_checks": report.get("missing_checks", [])})
+        return result
+
+    def adjudicate(self, pid, action, note=""):
+        if action not in ("approve", "reject") or not isinstance(note, str) or len(note) > 2000:
+            raise ValueError("裁决操作或备注无效")
+        jid = self.store.paper(pid)["job_id"]
+        directory = self.store.root / "jobs" / jid
+        with (directory / "worker.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("任务处理中，请等待本批完成后再裁决")
+            paper = self.store.paper(pid)
+            report = paper["data"].get("triage", {})
+            if report.get("status") not in ("pre_borderline", "post_borderline"):
+                raise ValueError("只能裁决尚未处理的边界样本")
+            pre = report["status"] == "pre_borderline"
+            approve = action == "approve"
+            if approve and not pre and not self._eligible_assets(paper):
+                raise ValueError("须先补齐身份核对通过的可读正文并重新复核")
+            state = ("human_approved" if pre else "eligible_for_extraction") if approve else "human_rejected"
+            report = {**report, "status": state, "human_triage_override": approve, "note": note,
+                      "rejection_code": None if approve else "human_rejected", "resolved_at": now()}
+            queued = approve and pre
+            self.store.decide(paper, report, selected=queued, status="queued" if queued else state,
+                              event="human_triage_override" if approve else "human_rejected")
+            job = self.store.job(jid)
+            if not job["control"]:
+                if queued:
+                    self.store.update_job(jid, "queued")
+                elif not self.borderline(jid) and not any(p["selected"] for p in self.store.papers(jid)):
+                    self.store.update_job(jid, "complete")
+            self.export(jid)
+            return {"job_id": jid, "status": state, "queued": queued}
+
+    @staticmethod
+    def _eligible_assets(paper):
+        expected = paper["data"]["triage"].get("asset_hashes", {})
+        files = [a for a in gate.verified_files(paper["assets"]) if expected.get(a["id"]) == a["sha256"]]
+        if len(files) != len(expected) or not any(a["role"] == "paper" for a in files):
+            return []
+        return files
+
+    def eligible_manifest(self, jid):
+        job = self.store.job(jid)
+        papers = []
+        for paper in self.store.papers(jid):
+            report = paper["data"].get("triage", {})
+            if report.get("status") != "eligible_for_extraction":
+                continue
+            files = self._eligible_assets(paper)
+            if files:
+                papers.append({**paper, "assets": files, "triage_report": report,
+                               "section_hints": report.get("section_hints", {})})
+        return {"schema": "pme.acquisition.v1", "job_id": jid, "exported_at": now(), "papers": papers,
+                "triage_report": {"profile": job["config"].get("triage"), "eligible": len(papers)},
+                "chemistry_extraction_started": False, "chemistry_profile_generated": False}
 
     def export(self, jid):
         directory = self.store.root / "jobs" / jid
@@ -631,12 +781,14 @@ class Service:
         with (directory / "manifest.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             atomic_write_json(directory / "manifest.json", manifest)
+            if self.store.job(jid)["config"].get("triage", {}).get("enabled"):
+                atomic_write_json(directory / "eligible-manifest.json", self.eligible_manifest(jid))
         return manifest
 
     def report(self, jid, agent=None):
         job = self.store.job(jid)
         usage_path = self.store.root / "jobs" / jid / "model_usage.json"
         usage = agent.stats() if agent else json.loads(usage_path.read_text()) if usage_path.exists() else {}
-        return {"id": jid, "status": job["status"], "error": job["error"], "created_at": job["created_at"],
+        return {"triage": job["config"].get("triage"), "id": jid, "status": job["status"], "error": job["error"], "created_at": job["created_at"],
                 "mode": job["config"]["mode"], "topic": job["config"]["topic"], "papers": self.store.papers(jid),
                 "usage": usage, "manifest": str(self.store.root / "jobs" / jid / "manifest.json")}

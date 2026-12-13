@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -13,12 +14,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from .._vendor.io import atomic_write_json
 from .agent import Agent
-from .config import load, public_settings, validate
+from .config import PROJECT, load, public_settings, validate
 from .service import Service, preview
 from .access import AccessGate
 
 
 def create_app(config_path):
+    container = os.environ.get("PME_CONTAINER_HOST") == "1"
     config_path = Path(config_path).resolve()
     cfg = load(config_path)
     from ..model import load_env
@@ -43,7 +45,10 @@ def create_app(config_path):
     @app.middleware("http")
     async def local_only(request: Request, call_next):
         host = request.url.hostname
-        local = host in ("127.0.0.1", "localhost", "::1") or (host == "testserver" and gate.host is None)
+        local = host in ("127.0.0.1", "localhost")
+        if container and not local:
+            return JSONResponse({"detail": "容器仅接受本机访问"}, status_code=403)
+        local = local or host == "::1" or (host == "testserver" and gate.host is None)
         if not local and host != gate.host:
             return JSONResponse({"detail": "仅接受本地访问"}, status_code=403)
         if not local:
@@ -96,7 +101,12 @@ def create_app(config_path):
         if set(data) - set(public_settings(service.cfg)):
             raise ValueError("仅可更新界面公开设置，不接受密钥或数据目录")
         updated = validate({**service.cfg, **data})
-        atomic_write_json(config_path, updated)
+        # The same bind-mounted configuration is also read from the host checkout.
+        saved = dict(updated)
+        for key in ("root", "env_file"):
+            if Path(updated[key]).is_relative_to(PROJECT):
+                saved[key] = str(Path(updated[key]).relative_to(PROJECT))
+        atomic_write_json(config_path, saved)
         service.cfg = updated
         return {"saved": True, "applies_to": "新任务及下一次手动继续；运行中的任务使用原配置"}
 
@@ -113,7 +123,7 @@ def create_app(config_path):
     @app.post("/api/jobs")
     async def create(request: Request):
         data = await request.json()
-        if set(data) - {"inputs", "topic", "mode"}:
+        if set(data) - {"inputs", "topic", "mode", "triage"}:
             raise ValueError("无效任务字段")
         if len(json.dumps(data)) > 100000:
             raise ValueError("任务输入过大")
@@ -131,6 +141,22 @@ def create_app(config_path):
         service.select(jid, ids)
         dispatch(jid)
         return {"selected": len(ids)}
+
+    @app.get("/api/triage/borderline")
+    def borderline(job_id: str | None = None):
+        return service.borderline(job_id)
+
+    @app.post("/api/triage/{pid}/resolve")
+    async def adjudicate(pid: str, request: Request):
+        from starlette.concurrency import run_in_threadpool
+        data = await request.json()
+        if not isinstance(data, dict) or set(data) - {"action", "note"}:
+            raise ValueError("裁决请求无效")
+        return await run_in_threadpool(service.adjudicate, pid, data.get("action"), data.get("note", ""))
+
+    @app.get("/api/jobs/{jid}/eligible-manifest")
+    def eligible(jid: str):
+        return service.eligible_manifest(jid)
 
     @app.post("/api/jobs/{jid}/{action}")
     def action(jid: str, action: str):
@@ -181,7 +207,7 @@ def create_app(config_path):
         return {"asset_id": aid}
 
     @app.get("/api/files/{aid}")
-    def file(aid: str):
+    def file(aid: str, inline: bool = False):
         rows = service.store.query("SELECT * FROM assets WHERE id=?", (aid,))
         if not rows:
             raise HTTPException(404)
@@ -191,6 +217,8 @@ def create_app(config_path):
         import hashlib
         if hashlib.sha256(path.read_bytes()).hexdigest() != rows[0]["sha256"]:
             raise HTTPException(409, "文件哈希发生变化，不能作为已核对文件提供")
+        if inline and path.suffix.lower() == ".pdf":
+            return FileResponse(path, media_type="application/pdf", filename=path.name, content_disposition_type="inline")
         return FileResponse(path, filename=path.name, content_disposition_type="attachment")
 
     @app.get("/api/manifests/{jid}")
@@ -201,7 +229,11 @@ def create_app(config_path):
     return app
 
 
-def serve(path):
+def serve(path, port=None, host="127.0.0.1"):
     import uvicorn
+    if host != "127.0.0.1":
+        raise ValueError("仅允许本机监听")
+    if os.environ.get("PME_CONTAINER_HOST") == "1":
+        host = "0.0.0.0"
     cfg = load(path)
-    uvicorn.run(create_app(path), host="127.0.0.1", port=cfg["port"], workers=1)
+    uvicorn.run(create_app(path), host=host, port=cfg["port"] if port is None else port, workers=1)

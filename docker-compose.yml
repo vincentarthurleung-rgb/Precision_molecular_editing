@@ -1,0 +1,25 @@
+services:
+  workbench:
+    build: .
+    init: true
+    environment:
+      PME_CONTAINER_HOST: "1"
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ./outputs:/app/outputs
+      - ./configs:/app/configs
+      # A fresh checkout has no .env. Never let Docker create a directory in its place.
+      - type: bind
+        source: ./${PME_ENV_FILE:-.env.example}
+        target: /app/.env
+        read_only: true
+        bind:
+          create_host_path: false
+    shm_size: 1gb
+    stop_grace_period: 1m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import http.client,json; c=http.client.HTTPConnection('127.0.0.1',8765,timeout=3); c.request('GET','/healthz'); assert json.load(c.getresponse())['service']=='precision-molecular-editing'"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
