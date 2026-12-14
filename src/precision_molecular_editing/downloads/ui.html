@@ -84,6 +84,17 @@
    <label class="tier"><input type="radio" name="tier" value="cross-verified" checked><span>快速迭代 <small>cross-verified</small><p>结构和映射通过校验，正负标签明确。保留草稿状态。</p></span></label>
    <label class="tier"><input type="radio" name="tier" value="human-reviewed"><span>严格发布 <small>human-reviewed</small><p>仅纳入经人工确认、且标注指纹仍一致的反应。</p></span></label>
   </div>
+  <div class="field" style="margin-top:14px"><label>目标反应类别硬过滤（防氧化等非目标杂质混入）</label>
+   <div class="actions">
+    <label class="checkbox"><input type="checkbox" class="export-class" value="skeletal_editing" checked>骨架编辑</label>
+    <label class="checkbox"><input type="checkbox" class="export-class" value="halogenation">卤化</label>
+    <label class="checkbox"><input type="checkbox" class="export-class" value="oxidation">氧化</label>
+    <label class="checkbox"><input type="checkbox" class="export-class" value="amination_nitration">胺化 / 硝化</label>
+    <label class="checkbox"><input type="checkbox" class="export-class" value="ch_activation">C–H 活化</label>
+    <label class="checkbox"><input type="checkbox" class="export-class" value="macrocyclization">大环化</label>
+   </div>
+   <p class="hint">基于原子映射与 RDKit 反应中心图结构硬过滤。默认仅导出骨架编辑，普通氧化等非目标类别将被拦入 excluded.jsonl；全部取消勾选则不过滤类别。</p>
+  </div>
   <div class="actions"><label class="checkbox"><input type="checkbox" id="kg">DrugEdit-KG CSV</label><label class="checkbox"><input type="checkbox" id="parquet">Parquet</label><button id="do-export" class="primary">导出数据集</button></div>
  </div>
  <div id="results"></div>

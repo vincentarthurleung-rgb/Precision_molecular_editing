@@ -15,5 +15,6 @@
   "ml_port": 8766,
   "parquet": false,
   "drug_edit_kg": false,
+  "allowed_primary_classes": [],
   "reviewed_records": null
 }

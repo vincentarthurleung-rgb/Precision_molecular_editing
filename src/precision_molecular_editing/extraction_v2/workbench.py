@@ -421,8 +421,9 @@ class V2WorkbenchService:
             return entry
 
     def export(self, jid, data):
+        from ..export_editpredict import normalize_allowed_classes
         tier = data.get("tier", "cross-verified")
-        if tier not in TIERS or data.keys() - {"tier", "drug_edit_kg", "parquet"}:
+        if tier not in TIERS or data.keys() - {"tier", "drug_edit_kg", "parquet", "allowed_primary_classes"}:
             raise ValueError("导出选项无效")
         root = self.root(jid)
         cfg = self.job_config(root)
@@ -431,6 +432,8 @@ class V2WorkbenchService:
                 if type(data[k]) is not bool:
                     raise ValueError("导出选项应为布尔值")
                 cfg[k] = data[k]
+        if "allowed_primary_classes" in data:
+            cfg["allowed_primary_classes"] = normalize_allowed_classes(data["allowed_primary_classes"])
         if cfg["parquet"] and not find_spec("pyarrow"):
             raise ValueError("当前环境尚未安装 pyarrow，请关闭 Parquet 或安装可选依赖")
         if not (root/"state.json").exists():

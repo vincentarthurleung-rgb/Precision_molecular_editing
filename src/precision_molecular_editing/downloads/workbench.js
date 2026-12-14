@@ -16,6 +16,7 @@ const labels={
  human_resolved:'人工裁决',unresolved:'结构未解析',reviewed:'已通过',excluded:'已剔除',draft:'待审阅',
  human_excluded:'人工剔除',human_review_required:'尚未人审',non_core:'非核心实验',structure_not_confirmed:'结构未确认',
  mapping_unavailable:'映射不可用',uncertain_outcome:'正负标签不确定',missing_eligibility_or_doi:'缺少放行依据或 DOI',
+ off_target_reaction_class:'非目标反应类别',
  unverified_experiment_source:'原文证据不足',skeletal_editing:'骨架编辑',halogenation:'卤化',oxidation:'氧化',
  amination_nitration:'胺化 / 硝化',ch_activation:'C–H 活化',macrocyclization:'大环化',unclassified:'未分类'
 };
@@ -229,8 +230,9 @@ function showExport(){
 document.querySelectorAll('[name=tier]').forEach(el=>el.onchange=showExport);
 $('#do-export').onclick=safely(async()=>{
  const id=batchId,chosen=tier();$('#do-export').disabled=true;
+ const allowed=[...document.querySelectorAll('.export-class:checked')].map(el=>el.value);
  try{
-  await send(pathFor(id)+'/export',{tier:chosen,drug_edit_kg:$('#kg').checked,parquet:$('#parquet').checked});
+  await send(pathFor(id)+'/export',{tier:chosen,drug_edit_kg:$('#kg').checked,parquet:$('#parquet').checked,allowed_primary_classes:allowed});
   toast('数据集已导出');
  }finally{if(batchId===id&&currentView==='export')await showProgress()}
 });

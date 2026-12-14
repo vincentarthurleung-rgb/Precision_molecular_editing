@@ -143,6 +143,8 @@ def run_desktop(config_path: str | Path, *, port: int | None = None, backend: st
         stop_requested.set()
         stop_server(server_proc)
 
+    prev_sigint = signal.getsignal(signal.SIGINT)
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
 
@@ -195,5 +197,7 @@ def run_desktop(config_path: str | Path, *, port: int | None = None, backend: st
         return 0
     finally:
         stop_requested.set()
+        signal.signal(signal.SIGINT, prev_sigint)
+        signal.signal(signal.SIGTERM, prev_sigterm)
         if managed:
             stop_server(server_proc)

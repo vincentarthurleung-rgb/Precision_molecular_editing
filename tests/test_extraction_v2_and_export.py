@@ -280,3 +280,26 @@ def test_optional_real_models():
     assert engine.recognize([buf.getvalue()])[0]["raw_smiles"]
     mapped, = engine.map_reactions(["CCO>>CC=O"])
     assert annotate("CCO", "CC=O", mapped)["mapping"]["status"] == "proposed"
+
+
+def test_primary_class_hard_filter_blocks_oxidation_impurities():
+    from precision_molecular_editing.export_editpredict import admission, normalize_allowed_classes
+
+    base = {
+        "triage_status": "eligible_for_extraction",
+        "paper_doi": "10.1038/example",
+        "category": "core_skeletal_editing",
+        "structure_status": "cross_verified_exact",
+        "mapping": {"status": "proposed"},
+        "net_edits": [{"broken_bonds": [], "formed_bonds": []}],
+        "is_positive": True,
+        "outcome_conflict": False,
+    }
+    allowed = normalize_allowed_classes(["skeletal_editing"])
+    assert allowed == ["skeletal_editing"]
+    assert admission({**base, "primary_class": "skeletal_editing"}, "cross-verified", allowed_primary_classes=allowed) is None
+    assert admission({**base, "primary_class": "oxidation"}, "cross-verified", allowed_primary_classes=allowed) == "off_target_reaction_class"
+    assert admission({**base, "primary_class": None}, "cross-verified", allowed_primary_classes=allowed) == "off_target_reaction_class"
+    assert admission({**base, "primary_class": "oxidation"}, "cross-verified", allowed_primary_classes=None) is None
+    with pytest.raises(ValueError):
+        normalize_allowed_classes(["not_a_real_class"])

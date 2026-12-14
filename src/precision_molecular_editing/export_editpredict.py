@@ -41,7 +41,27 @@ def split_groups(rows):
     return rows
 
 
-def admission(row, tier):
+VALID_PRIMARY_CLASSES = (
+    "skeletal_editing", "halogenation", "oxidation",
+    "amination_nitration", "ch_activation", "macrocyclization",
+)
+
+
+def normalize_allowed_classes(raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("allowed_primary_classes 必须为类别数组")
+    items = []
+    for item in raw:
+        if not isinstance(item, str) or item not in VALID_PRIMARY_CLASSES:
+            raise ValueError("不支持的目标反应类别: " + str(item))
+        if item not in items:
+            items.append(item)
+    return items or None
+
+
+def admission(row, tier, *, allowed_primary_classes=None):
     if tier not in ("cross-verified", "human-reviewed"):
         raise ValueError("unknown tier")
     if row.get("triage_status") != "eligible_for_extraction" or not row.get("paper_doi"):
@@ -55,6 +75,8 @@ def admission(row, tier):
         return "mapping_unavailable"
     if type(row.get("is_positive")) is not bool or row.get("outcome_conflict"):
         return "uncertain_outcome"
+    if allowed_primary_classes and row.get("primary_class") not in allowed_primary_classes:
+        return "off_target_reaction_class"
     if tier == "human-reviewed" and not (row.get("curation_status") == "reviewed" and row.get("human_verified") is True):
         return "human_review_required"
     return None
@@ -94,6 +116,7 @@ def export(root, cfg, papers, tier="cross-verified"):
     if tier == "human-reviewed":
         review_path = cfg.get("reviewed_records") or root/"reviewed_records.jsonl"
         reviewed = {r["reaction_id"]: r for r in iter_jsonl(Path(review_path))}
+    allowed_classes = normalize_allowed_classes(cfg.get("allowed_primary_classes"))
     eligible = {p["id"]: p for p in papers}
     accepted, exclusions = [], []
     for row in iter_jsonl(root/"annotations.jsonl"):
@@ -114,13 +137,13 @@ def export(root, cfg, papers, tier="cross-verified"):
                     and not native.validate(review)
                     and all(review[k] == record[k] for k in ("species", "inputs", "operations", "outcome", "net_edits", "mapping", "evidence"))):
                 row.update(curation_status="reviewed", human_verified=True)
-        reason = "human_excluded" if rid in excluded_ids else admission(row, tier)
+        reason = "human_excluded" if rid in excluded_ids else admission(row, tier, allowed_primary_classes=allowed_classes)
         if not reason:
             checked = annotate(row["substrate_smiles"], row["product_smiles"], row["mapped_reaction_smiles"], row["conditions"])
             if any(checked.get(k) != row.get(k) for k in ("net_edits", "editable_atom_mask", "reaction_center_bonds")):
                 reason = "mapping_mismatch"
         if reason:
-            exclusions.append({"reaction_id": rid, "reason": reason})
+            exclusions.append({"reaction_id": rid, "reason": reason, "primary_class": row.get("primary_class")})
             continue
         row["authority_tier"] = "human_reviewed" if tier == "human-reviewed" else "cross_verified_no_human_review"
         accepted.append(row)
@@ -136,6 +159,7 @@ def export(root, cfg, papers, tier="cross-verified"):
     if cfg.get("drug_edit_kg"):
         write_kg(folder/"drug_edit_kg_export", accepted)
     summary = {"tier": tier, "samples": len(accepted), "excluded": len(exclusions), "output": str(folder),
+               "allowed_primary_classes": allowed_classes,
                "splits": {name: sum(r["split"] == name for r in accepted) for name in ("train", "val", "test")}}
     summary.update(positive=sum(r["is_positive"] for r in accepted),
                    negative=sum(not r["is_positive"] for r in accepted),

@@ -192,11 +192,17 @@ def test_system_endpoints_and_running_job_block(tmp_path, monkeypatch):
     blocked_restart = client.post("/api/system/restart")
     assert blocked_restart.status_code == 409
 
-    # Once job finishes, restart writes marker (mock os.kill to avoid killing pytest).
+    # Once job finishes, restart writes marker (mock Timer so no delayed SIGTERM fires).
     app.state.service.store.update_job(jid, "complete")
-    killed = []
-    monkeypatch.setattr("os.kill", lambda pid, sig: killed.append((pid, sig)))
+    timers = []
+    class FakeTimer:
+        def __init__(self, delay, fn):
+            timers.append((delay, fn))
+        def start(self):
+            pass
+    monkeypatch.setattr("threading.Timer", FakeTimer)
     ok_restart = client.post("/api/system/restart")
     assert ok_restart.status_code == 200
     assert ok_restart.json()["restarting"] is True
+    assert len(timers) == 1
     assert (tmp_path / "work" / desktop.RESTART_MARKER).is_file()

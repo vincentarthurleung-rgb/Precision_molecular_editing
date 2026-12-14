@@ -19,8 +19,9 @@ def main():
     sub.add_parser("run")
     for name in ("v2-dry-run", "v2-run", "v2-export", "v2-ml-serve"):
         sub.add_parser(name)
-    sub.add_parser("v2-export-dataset").add_argument(
-        "--tier", choices=("cross-verified", "human-reviewed"), default="cross-verified")
+    exp = sub.add_parser("v2-export-dataset")
+    exp.add_argument("--tier", choices=("cross-verified", "human-reviewed"), default="cross-verified")
+    exp.add_argument("--classes", help="逗号分隔的目标 primary_class 白名单，如 skeletal_editing")
     sub.add_parser("download-ui").add_argument("--port", type=port_number)
     desk = sub.add_parser("desktop", help="以独立桌面软件窗口运行")
     desk.add_argument("--port", type=port_number)
@@ -58,6 +59,8 @@ def main():
                 serve(cfg)
                 return 0
             from .extraction_v2.pipeline import run
+            if getattr(args, "classes", None):
+                cfg["allowed_primary_classes"] = [x.strip() for x in args.classes.split(",") if x.strip()]
             result = run(cfg, args.command, getattr(args, "tier", "cross-verified"))
         except (ValueError, KeyError, OSError, ImportError, RuntimeError, httpx.HTTPError) as exc:
             parser.error(str(exc))
