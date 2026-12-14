@@ -204,6 +204,12 @@ def test_system_endpoints_and_running_job_block(tmp_path, monkeypatch):
     assert client.post("/api/system/restart").status_code == 409
     app.state.workbench.active.discard("v2-job-1")
 
+    # Reverse direction: while an update is active, starting a download job or V2 extraction must return 409.
+    with updater._update_lock(tmp_path, service=app.state.service, workbench=app.state.workbench):
+        assert client.post("/api/jobs", json={"inputs": ["10.1234/blocked"], "mode": "papers"}).status_code == 409
+        assert client.post(f"/api/v2/jobs/{jid}/run", json={"mode": "run"}).status_code == 409
+        assert client.post("/api/system/restart").status_code == 409
+
     # Once job finishes, restart writes marker (mock Timer so no delayed SIGTERM fires).
     app.state.service.store.update_job(jid, "complete")
     timers = []

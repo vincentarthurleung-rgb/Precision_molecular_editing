@@ -384,7 +384,7 @@ class Service:
                         data[key] = extra[key]
             data["metadata_links"] = data.get("metadata_links", []) + [{"url": l["URL"], "role": "paper", "binding": "crossref_link"}
                                       for l in message.get("link", []) if l.get("content-type") == "application/pdf"]
-        if data.get("doi") and not data.get("oa_enriched"):
+        if data.get("doi"):
             oa_sources = dict(data.get("oa_sources") or {})
             pending_sources = [s for s in OA_ENRICH_SOURCES if oa_sources.get(s) not in ("ok", "no_oa")]
             if pending_sources:
@@ -405,7 +405,7 @@ class Service:
                             data["types"] = list(dict.fromkeys(data.get("types", []) + oa_meta["types"]))
                         elif oa_meta.get(key) and not data.get(key):
                             data[key] = oa_meta[key]
-            data["oa_sources"] = oa_sources
+                data["oa_sources"] = oa_sources
             data["oa_enriched"] = all(oa_sources.get(s) in ("ok", "no_oa") for s in OA_ENRICH_SOURCES)
         return data
 

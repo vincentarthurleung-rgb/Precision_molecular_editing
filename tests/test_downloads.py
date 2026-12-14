@@ -458,3 +458,10 @@ def test_oa_enrich_failure_tracks_status_and_retries_only_failed_sources(service
     assert second["oa_sources"]["openalex"] == "ok"
     assert any(l["url"] == "https://oa.example/recovered.pdf" for l in second["metadata_links"])
     assert second["oa_enriched"] is False  # semanticscholar still failed
+
+    # Legacy record migration: oa_enriched=True without oa_sources must still re-query OA engines.
+    calls.clear()
+    migrated = service.resolve({"doi": "10.1234/example", "metadata_resolved": True, "oa_enriched": True}, FlakyOA())
+    assert len(calls) == 4
+    assert migrated["oa_sources"]["openalex"] == "ok"
+    assert any(l["url"] == "https://oa.example/recovered.pdf" for l in migrated["metadata_links"])

@@ -78,12 +78,20 @@ def create_app(config_path):
     async def not_found(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=404)
 
+    from .. import updater
+
+    @app.exception_handler(updater.UpdateBlockedError)
+    async def update_blocked(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
     def dispatch(jid):
-        current = futures.get(jid)
-        if current and not current.done():
-            return
-        # Config snapshots are persisted per job; worker ownership is also locked on disk.
-        futures[jid] = pool.submit(service.run, jid)
+        with updater._LIFECYCLE_LOCK:
+            updater.assert_no_update_running(PROJECT)
+            current = futures.get(jid)
+            if current and not current.done():
+                return
+            # Config snapshots are persisted per job; worker ownership is also locked on disk.
+            futures[jid] = pool.submit(service.run, jid)
 
     @app.get("/", response_class=HTMLResponse)
     def index():
@@ -131,8 +139,10 @@ def create_app(config_path):
             raise ValueError("无效任务字段")
         if len(json.dumps(data)) > 100000:
             raise ValueError("任务输入过大")
-        jid = service.create(**data)
-        dispatch(jid)
+        with updater._LIFECYCLE_LOCK:
+            updater.assert_no_update_running(PROJECT)
+            jid = service.create(**data)
+            dispatch(jid)
         return {"id": jid}
 
     @app.get("/api/jobs/{jid}")
@@ -260,9 +270,13 @@ def create_app(config_path):
 
     @app.post("/api/v2/jobs/{jid}/run")
     def start_v2(jid: str, body: dict | None = None):
+        from ..updater import UpdateBlockedError
         if body and body.keys() - {"mode"}:
             raise ValueError("仅支持选择运行模式")
-        return workbench.start(jid, (body or {}).get("mode", "run"))
+        try:
+            return workbench.start(jid, (body or {}).get("mode", "run"))
+        except UpdateBlockedError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/v2/jobs/{jid}")
     def progress(jid: str):
@@ -369,7 +383,9 @@ def create_app(config_path):
         if gate.host is not None:
             raise HTTPException(403, "远程模式不允许通过网页重启后端")
         try:
-            ensure_no_running_jobs(service, workbench)
+            with updater._LIFECYCLE_LOCK:
+                updater.assert_no_update_running(PROJECT)
+                ensure_no_running_jobs(service, workbench)
         except UpdateBlockedError as exc:
             raise HTTPException(409, str(exc)) from exc
         if os.environ.get("PME_DESKTOP_MODE") == "1":

@@ -326,3 +326,34 @@ def test_resolve_conflict_preserves_per_tier_primary_class_filter(tmp_path, monk
     after = json.loads((root / "cross-verified" / "summary.json").read_text())
     assert after["allowed_primary_classes"] == ["skeletal_editing"]
     assert after["samples"] == 0
+
+
+def test_legacy_state_and_rerun_preserve_primary_class_filter_on_resolve(tmp_path, monkeypatch):
+    # Case 1: Legacy state (exported before exports_by_tier existed) -> resolve conflict -> must NOT leak oxidation.
+    cfg, root, fact = fixture(tmp_path / "legacy", monkeypatch)
+    engine = Engine(conflict=True)
+    pipeline.run(cfg, "v2-run", model=Model(fact), ocr=engine, mapper=engine)
+    pipeline.run({**cfg, "allowed_primary_classes": ["skeletal_editing"]}, "v2-export-dataset", tier="cross-verified", mapper=engine)
+    state_path = root / "state.json"
+    legacy_state = json.loads(state_path.read_text())
+    legacy_state.pop("exports_by_tier", None)
+    legacy_state["export"].pop("allowed_primary_classes", None)
+    state_path.write_text(json.dumps(legacy_state))
+
+    conflict = json.loads((root / "structure_conflicts.jsonl").read_text().splitlines()[0])
+    pipeline.resolve(root, conflict["conflict_id"], "vision", mapper=engine)
+    after_legacy = json.loads((root / "cross-verified" / "summary.json").read_text())
+    assert after_legacy["allowed_primary_classes"] == ["skeletal_editing"]
+    assert after_legacy["samples"] == 0
+
+    # Case 2: Re-running v2-run after export -> then resolve conflict -> must STILL preserve skeletal_editing filter.
+    cfg2, root2, fact2 = fixture(tmp_path / "rerun", monkeypatch)
+    engine2 = Engine(conflict=True)
+    pipeline.run(cfg2, "v2-run", model=Model(fact2), ocr=engine2, mapper=engine2)
+    pipeline.run({**cfg2, "allowed_primary_classes": ["skeletal_editing"]}, "v2-export-dataset", tier="cross-verified", mapper=engine2)
+    pipeline.run(cfg2, "v2-run", model=Model(fact2), ocr=engine2, mapper=engine2)
+    conflict2 = json.loads((root2 / "structure_conflicts.jsonl").read_text().splitlines()[0])
+    pipeline.resolve(root2, conflict2["conflict_id"], "vision", mapper=engine2)
+    after_rerun = json.loads((root2 / "cross-verified" / "summary.json").read_text())
+    assert after_rerun["allowed_primary_classes"] == ["skeletal_editing"]
+    assert after_rerun["samples"] == 0

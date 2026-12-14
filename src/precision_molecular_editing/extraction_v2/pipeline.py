@@ -213,6 +213,27 @@ def load_state(root, papers):
     return state
 
 
+def _snapshot_tier_exports(root, state):
+    """Capture per-tier export settings BEFORE compile_state() invalidates summary.json."""
+    saved = dict(state.get("exports_by_tier") or {})
+    result = {}
+    for tier in ("cross-verified", "human-reviewed"):
+        if tier in saved and isinstance(saved[tier], dict):
+            result[tier] = dict(saved[tier])
+            continue
+        summary_path = root/tier/"summary.json"
+        if summary_path.is_file():
+            try:
+                prev_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+                if "allowed_primary_classes" in prev_summary:
+                    tier_cfg = dict(state.get("export") or {})
+                    tier_cfg["allowed_primary_classes"] = normalize_allowed_classes(prev_summary["allowed_primary_classes"])
+                    result[tier] = tier_cfg
+            except (OSError, ValueError):
+                pass
+    return result
+
+
 def resolve(root, conflict_id, action, smiles=None, note="", mapper=None):
     with locked(root):
         papers = layout.manifest_papers(root.parent/"eligible-manifest.json")
@@ -238,21 +259,15 @@ def resolve(root, conflict_id, action, smiles=None, note="", mapper=None):
                 from ..downloads.store import now
                 state["audit"].append({"time": now(), "conflict_id": conflict_id, "reaction_id": job["reaction_id"],
                                        "action": action, "note": note, "before": check, "after": graph["check"]})
+                # Snapshot existing tier filters BEFORE compile_state() invalidates old summary.json files.
+                existing_tiers = [t for t in ("cross-verified", "human-reviewed") if (root/t).exists()]
+                tier_exports = _snapshot_tier_exports(root, state)
+                if tier_exports:
+                    state["exports_by_tier"] = tier_exports
                 result = compile_state(state, root, mapper or backend(state["ml"]))
-                exports_by_tier = state.get("exports_by_tier") or {}
-                for tier in ("cross-verified", "human-reviewed"):
-                    if (root/tier).exists():
-                        tier_cfg = exports_by_tier.get(tier)
-                        if tier_cfg is None:
-                            tier_cfg = dict(state.get("export") or {})
-                            summary_path = root/tier/"summary.json"
-                            if summary_path.is_file():
-                                try:
-                                    prev_summary = json.loads(summary_path.read_text(encoding="utf-8"))
-                                    if "allowed_primary_classes" in prev_summary:
-                                        tier_cfg["allowed_primary_classes"] = prev_summary["allowed_primary_classes"]
-                                except (OSError, ValueError):
-                                    pass
+                for tier in existing_tiers:
+                    tier_cfg = tier_exports.get(tier)
+                    if tier_cfg is not None:
                         export(root, tier_cfg, papers, tier)
                 return result
         raise ValueError("该分歧不存在或已经处理")
@@ -320,6 +335,10 @@ def run(cfg, command, tier="cross-verified", *, model=None, ocr=None, mapper=Non
             previous = json.loads((root/"state.json").read_text())
             for k in ("audit", "resolutions"):
                 state[k] = previous[k]
+            if previous.get("manifest_hash") == state["manifest_hash"]:
+                inherited_tiers = _snapshot_tier_exports(root, previous)
+                if inherited_tiers:
+                    state["exports_by_tier"] = inherited_tiers
             excluded = {a["conflict_id"] for a in state["audit"] if a["action"] == "exclude"}
             for job in jobs:
                 for graph in job["graphs"].values():

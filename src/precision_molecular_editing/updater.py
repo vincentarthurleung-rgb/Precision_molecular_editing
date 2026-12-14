@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import zipfile
 
 from .downloads.config import PROJECT
@@ -37,9 +38,30 @@ class UpdateBlockedError(RuntimeError):
     pass
 
 
+_LIFECYCLE_LOCK = threading.RLock()
+_ACTIVE_UPDATE_ROOTS: set[str] = set()
+
+
+def assert_no_update_running(root: Path | None = None) -> None:
+    resolved = str(Path(root or PROJECT).resolve())
+    with _LIFECYCLE_LOCK:
+        if resolved in _ACTIVE_UPDATE_ROOTS:
+            raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再启动新任务")
+    lock_path = Path(resolved) / "work/update.lock"
+    if not lock_path.exists():
+        return
+    with lock_path.open("a+") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        except BlockingIOError as exc:
+            raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再启动新任务") from exc
+
+
 @contextmanager
-def _update_lock(root: Path):
-    lock_path = root / "work/update.lock"
+def _update_lock(root: Path, *, service=None, workbench=None):
+    resolved = str(Path(root).resolve())
+    lock_path = Path(resolved) / "work/update.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+") as handle:
         try:
@@ -47,7 +69,16 @@ def _update_lock(root: Path):
         except BlockingIOError as exc:
             raise UpdateBlockedError("已有更新任务正在执行，请稍后再试") from exc
         try:
-            yield
+            with _LIFECYCLE_LOCK:
+                if resolved in _ACTIVE_UPDATE_ROOTS:
+                    raise UpdateBlockedError("已有更新任务正在执行，请稍后再试")
+                ensure_no_running_jobs(service, workbench)
+                _ACTIVE_UPDATE_ROOTS.add(resolved)
+            try:
+                yield
+            finally:
+                with _LIFECYCLE_LOCK:
+                    _ACTIVE_UPDATE_ROOTS.discard(resolved)
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
@@ -246,10 +277,7 @@ def apply_update(
     pip_runner=None,
 ) -> dict:
     root = Path(root or PROJECT).resolve()
-    ensure_no_running_jobs(service, workbench)
-
-    with _update_lock(root):
-        ensure_no_running_jobs(service, workbench)
+    with _update_lock(root, service=service, workbench=workbench):
         status = check_update(root, branch=branch, repo=repo, remote=remote, http_get=http_get)
         before_sha = status["current_sha"]
         before_fp = dependency_fingerprint(root)

@@ -6,7 +6,7 @@ export PYTHONPATH="$PROJECT_ROOT/src"
 export PME_PROJECT_ROOT="$PROJECT_ROOT"
 export PYTHONNOUSERSITE=1
 case "${1:-}" in
-  doctor|install-desktop|uninstall-desktop|desktop)
+  doctor|install-desktop|desktop)
     CONFIG_PATH="$PROJECT_ROOT/configs/downloads.json"
     if [ ! -f "$CONFIG_PATH" ]; then
       CONFIG_PATH="$PROJECT_ROOT/configs/downloads.template.json"

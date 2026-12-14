@@ -251,6 +251,8 @@ class V2WorkbenchService:
         return {**summary, "budget": self.usage(root, cfg)}
 
     def start(self, jid, mode):
+        from .. import updater
+        updater.assert_no_update_running(self.project)
         if mode not in ("run", "export_only"):
             raise ValueError("执行模式无效")
         root = self.root(jid)
@@ -286,8 +288,12 @@ class V2WorkbenchService:
                 self.active.discard(jid)
                 stack.close()
 
+        from .. import updater
+
         try:
-            self.active.add(jid)
+            with updater._LIFECYCLE_LOCK:
+                updater.assert_no_update_running(self.project)
+                self.active.add(jid)
             progress("queued")
             self.pool.submit(worker)
         except Exception:
