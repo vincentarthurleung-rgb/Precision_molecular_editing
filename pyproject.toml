@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "precision-molecular-editing"
-version = "0.1.1"
+version = "0.1.2"
 description = "Independent source-grounded ChemIR literature extraction pipeline"
 requires-python = ">=3.10"
 dependencies = ["httpx>=0.27,<1", "jsonschema>=4,<5", "rdkit", "Pillow>=9"]
