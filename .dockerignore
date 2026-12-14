@@ -4,6 +4,7 @@
 !.env.example
 !scripts/bootstrap.py
 !configs/downloads.template.json
+!configs/v2.template.json
 !src/precision_molecular_editing/**
 **/__pycache__/
 **/*.pyc

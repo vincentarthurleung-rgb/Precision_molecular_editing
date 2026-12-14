@@ -1,0 +1,145 @@
+"""Revalidate admission before exporting leakage-connected paper/scaffold groups."""
+import csv
+from collections import Counter, defaultdict
+import json
+from pathlib import Path
+
+from rdkit import Chem
+from rdkit.Chem.Scaffolds import MurckoScaffold
+
+from ._vendor.io import atomic_write_jsonl, atomic_write_json, iter_jsonl
+from .chemistry_ml.annotate import annotate
+from .sources import digest
+from .upstream import ChemIR
+
+
+def split_groups(rows):
+    # A paper with two scaffolds also joins papers on either scaffold, transitively.
+    parent = {}
+
+    def root(x):
+        parent.setdefault(x, x)
+        while x != parent[x]:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for row in rows:
+        scaffold = MurckoScaffold.MurckoScaffoldSmiles(smiles=row["substrate_smiles"])
+        paper = "doi:" + row["paper_doi"].strip().lower()
+        parent[root("scaffold:" + scaffold)] = root(paper)
+        row["murcko_scaffold"] = scaffold
+    groups = defaultdict(list)
+    for row in rows:
+        groups[root("doi:" + row["paper_doi"].strip().lower())].append(row)
+    targets = {"train": .8*len(rows), "val": .1*len(rows), "test": .1*len(rows)}
+    for group in sorted(groups.values(), key=lambda g: (-len(g), min(r["sample_id"] for r in g))):
+        name = max(targets, key=targets.get)
+        for row in group:
+            row["split"] = name
+        targets[name] -= len(group)
+    return rows
+
+
+def admission(row, tier):
+    if tier not in ("cross-verified", "human-reviewed"):
+        raise ValueError("unknown tier")
+    if row.get("triage_status") != "eligible_for_extraction" or not row.get("paper_doi"):
+        return "missing_eligibility_or_doi"
+    if row["category"] != "core_skeletal_editing" and not (
+            row["category"] == "control_experiment" and row.get("core_reference")):
+        return "non_core"
+    if row.get("structure_status") not in ("cross_verified_exact", "human_resolved"):
+        return "structure_not_confirmed"
+    if row.get("mapping", {}).get("status") != "proposed" or not row.get("net_edits"):
+        return "mapping_unavailable"
+    if type(row.get("is_positive")) is not bool or row.get("outcome_conflict"):
+        return "uncertain_outcome"
+    if tier == "human-reviewed" and not (row.get("curation_status") == "reviewed" and row.get("human_verified") is True):
+        return "human_review_required"
+    return None
+
+
+def write_kg(folder, records):
+    folder.mkdir(exist_ok=True)
+    nodes = {}
+    with (folder/"edges.csv").open("w", newline="") as out:
+        writer = csv.writer(out)
+        writer.writerow(["source", "target", "reaction_id", "paper_doi", "is_positive", "authority_tier", "split"])
+        for r in records:
+            structures = [r["substrate_smiles"], r["product_smiles"]]
+            nodes.update({digest(s): s for s in structures})
+            writer.writerow([*map(digest, structures), r["reaction_id"], r["paper_doi"], r["is_positive"],
+                             r["authority_tier"], r["split"]])
+    with (folder/"nodes.csv").open("w", newline="") as out:
+        writer = csv.writer(out)
+        writer.writerow(["id", "smiles"])
+        writer.writerows(sorted(nodes.items()))
+
+
+def invalidate(folder):
+    # Remove only generated files. External reviews and unrelated files are never touched.
+    for name in ("summary.json", "editpredict_dataset.jsonl", "editpredict_dataset.parquet",
+                 "excluded.jsonl", "drug_edit_kg_export/edges.csv", "drug_edit_kg_export/nodes.csv"):
+        (folder/name).unlink(missing_ok=True)
+
+
+def export(root, cfg, papers, tier="cross-verified"):
+    if tier not in ("cross-verified", "human-reviewed"):
+        raise ValueError("unknown tier")
+    native = ChemIR()
+    records = {r["reaction_id"]: r for r in iter_jsonl(root/"chemir.jsonl")}
+    excluded_ids = {r["reaction_id"] for r in iter_jsonl(root/"human_excluded.jsonl")}
+    reviewed = {}
+    if tier == "human-reviewed":
+        review_path = cfg.get("reviewed_records") or root/"reviewed_records.jsonl"
+        reviewed = {r["reaction_id"]: r for r in iter_jsonl(Path(review_path))}
+    eligible = {p["id"]: p for p in papers}
+    accepted, exclusions = [], []
+    for row in iter_jsonl(root/"annotations.jsonl"):
+        rid = row["reaction_id"]
+        paper = eligible.get(row["paper_id"])
+        record = records.get(rid)
+        if not paper or digest(paper) != row["paper_hash"] or not record or digest(record) != row["record_hash"] or native.validate(record):
+            raise ValueError("来源或 ChemIR 已变化，请重新编译")
+        fingerprint = digest({k: v for k, v in row.items() if k != "record_hash"})
+        if fingerprint != record["extensions"]["editpredict"]["annotation_sha256"]:
+            raise ValueError("训练标注与 ChemIR 指纹不一致，请重新编译")
+        row.update(curation_status="draft", human_verified=False)
+        if tier == "human-reviewed" and rid in reviewed:
+            review = reviewed[rid]
+            fields = review.get("extensions", {}).get("editpredict", {})
+            if (review.get("curation_status") == "reviewed" and fields.get("human_verified") is True
+                    and fields.get("reviewed_annotation_sha256") == fingerprint == fields.get("annotation_sha256")
+                    and not native.validate(review)
+                    and all(review[k] == record[k] for k in ("species", "inputs", "operations", "outcome", "net_edits", "mapping", "evidence"))):
+                row.update(curation_status="reviewed", human_verified=True)
+        reason = "human_excluded" if rid in excluded_ids else admission(row, tier)
+        if not reason:
+            checked = annotate(row["substrate_smiles"], row["product_smiles"], row["mapped_reaction_smiles"], row["conditions"])
+            if any(checked.get(k) != row.get(k) for k in ("net_edits", "editable_atom_mask", "reaction_center_bonds")):
+                reason = "mapping_mismatch"
+        if reason:
+            exclusions.append({"reaction_id": rid, "reason": reason})
+            continue
+        row["authority_tier"] = "human_reviewed" if tier == "human-reviewed" else "cross_verified_no_human_review"
+        accepted.append(row)
+    split_groups(accepted)
+    folder = root/tier
+    invalidate(folder)
+    atomic_write_jsonl(folder/"editpredict_dataset.jsonl", accepted)
+    atomic_write_jsonl(folder/"excluded.jsonl", exclusions)
+    if cfg.get("parquet"):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        pq.write_table(pa.Table.from_pylist(accepted), folder/"editpredict_dataset.parquet")
+    if cfg.get("drug_edit_kg"):
+        write_kg(folder/"drug_edit_kg_export", accepted)
+    summary = {"tier": tier, "samples": len(accepted), "excluded": len(exclusions), "output": str(folder),
+               "splits": {name: sum(r["split"] == name for r in accepted) for name in ("train", "val", "test")}}
+    summary.update(positive=sum(r["is_positive"] for r in accepted),
+                   negative=sum(not r["is_positive"] for r in accepted),
+                   classes=dict(Counter(r["primary_class"] or "unclassified" for r in accepted)),
+                   excluded_reasons=dict(Counter(r["reason"] for r in exclusions)))
+    atomic_write_json(folder/"summary.json", summary)
+    return summary

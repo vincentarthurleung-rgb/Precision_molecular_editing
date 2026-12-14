@@ -12,7 +12,7 @@ patterns = [re.compile(r'(?:ghp_|github_pat_|sk-)[A-Za-z0-9_]{20,}'),
 errors = []
 for rel in filter(None, paths):
     p = root / rel
-    if Path(rel).parts[0] in forbidden or ('.env' in p.name and not p.name.endswith('.example')) or p.suffix in {'.pem', '.key', '.sqlite3', '.pdf', '.zip'}:
+    if Path(rel).parts[0] in forbidden or ('.env' in p.name and not p.name.endswith('.example')) or 'weights' in Path(rel).parts or p.suffix.lower() in {'.pt', '.pth', '.ckpt', '.safetensors', '.onnx', '.bin', '.pem', '.key', '.sqlite3', '.pdf', '.zip'}:
         errors.append(rel + ': runtime data or credential filename')
         continue
     if p.is_symlink() or not p.is_file() or p.stat().st_size > 2_000_000:

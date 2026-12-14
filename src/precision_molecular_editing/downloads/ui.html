@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>分子编辑 · 文献工作台</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>分子编辑 · 科研工作台</title>
 <style>
 :root{--bg:#f5f5f1;--ink:#24342e;--muted:#718078;--line:#dce2db;--green:#27634b;--pale:#e7efe7;--amber:#8b621c}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 system-ui,-apple-system,"Noto Sans CJK SC",sans-serif}button,input,textarea,select{font:inherit}button{cursor:pointer;border:1px solid var(--line);border-radius:8px;padding:8px 14px;background:white;color:var(--ink)}button:hover{background:var(--pale)}button.primary{background:var(--green);color:white;border-color:var(--green)}button:disabled{opacity:.5;cursor:wait}a{color:var(--green);text-decoration:none}aside{position:fixed;width:225px;height:100vh;background:#eef0e9;border-right:1px solid var(--line);padding:30px 20px;display:flex;flex-direction:column;gap:6px}.brand{font-size:18px;font-weight:700;letter-spacing:-.5px;margin-bottom:5px}.brand b{color:var(--green)}.edition{font-size:11px;color:var(--muted);letter-spacing:1.6px;margin-bottom:36px}.nav{text-align:left;border:0;background:none;padding:12px 16px;color:#637269}.nav.active{background:white;color:var(--green);font-weight:650;box-shadow:0 1px 4px #22332d08}.sidebar-foot{margin-top:auto;font-size:12px;color:var(--muted);padding:12px}.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#438064;margin-right:7px}main{margin-left:225px;padding:40px 5vw;max-width:1550px}.top{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:22px;margin-bottom:28px}.eyebrow{font-size:11px;letter-spacing:2px;color:var(--muted);text-transform:uppercase}h1{font-size:28px;letter-spacing:-1px;font-weight:620;margin:8px 0 3px}h2{font-size:17px;margin:0 0 18px}p{color:var(--muted);margin:6px 0}.tag{background:var(--pale);color:var(--green);font-size:12px;border-radius:20px;padding:5px 12px;white-space:nowrap}.card{background:white;border:1px solid var(--line);border-radius:13px;padding:24px;margin-bottom:22px}.grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(260px,1fr);gap:24px}.tabs{display:flex;gap:8px;margin-bottom:20px}.tabs button.active{background:var(--pale);border-color:#b5c9b8;color:var(--green)}label{display:block;font-size:13px;font-weight:550;margin-bottom:7px}textarea,input[type=text],input[type=number],select{width:100%;border:1px solid #d4ddd5;border-radius:8px;padding:11px 12px;background:#fcfcfa;color:var(--ink);outline:none}textarea:focus,input:focus{border-color:#6d9780;box-shadow:0 0 0 3px #dce9de70}textarea{min-height:195px;resize:vertical}.hint{font-size:12px;color:var(--muted);margin:10px 0 18px}.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.flow{padding:15px 0;border-bottom:1px solid #edf0ea;display:flex;gap:14px}.flow:last-child{border:0}.num{color:#9aa99d;font-size:12px;padding-top:2px}.flow strong{font-weight:550}.flow p{font-size:12px}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-bottom:24px}.stat{padding:18px 22px;background:white;border:1px solid var(--line);border-radius:10px}.stat b{display:block;font-size:28px;font-weight:550}.stat span{color:var(--muted);font-size:12px}table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;color:var(--muted);font-weight:500;font-size:12px}th,td{padding:13px 9px;border-bottom:1px solid #edf0eb;vertical-align:top}td small{display:block;color:var(--muted);max-width:480px;overflow-wrap:anywhere}pre{white-space:pre-wrap;word-break:break-word;font-size:12px;background:#f3f5ef;border-radius:7px;padding:16px;max-height:350px;overflow:auto}.empty{padding:46px;text-align:center;color:var(--muted)}.status{display:inline-block;font-size:11px;padding:3px 8px;border-radius:5px;background:#eef1eb;white-space:nowrap}.good{color:#267051;background:#e6f2e9}.warn{color:#986f29;background:#faf0db}.bad{color:#9a5141;background:#f7eae5}.split{display:grid;grid-template-columns:1fr 1fr;gap:18px}.field{margin-bottom:18px}.notice{border-left:3px solid #c9a968;background:#fcf7eb;padding:13px 16px;font-size:12px;color:#7f693a;margin-bottom:18px}.view{display:none}.view.active{display:block}#toast{position:fixed;bottom:25px;right:25px;padding:13px 20px;border-radius:8px;background:var(--ink);color:white;display:none;max-width:500px;z-index:10}.step{margin:12px 0;padding-left:12px;border-left:2px solid var(--line)}.step small{color:var(--muted)}.paper-title{font-weight:550;max-width:550px}.checkbox{display:flex;gap:8px;align-items:center}input[type=checkbox]{accent-color:var(--green)}.nowrap{white-space:nowrap}.footnote{font-size:11px;color:#8e9a90;margin-top:32px}details{margin:8px 0}summary{cursor:pointer;color:var(--green)}@media(max-width:900px){aside{width:175px}main{margin-left:175px;padding:26px 22px}.grid,.split{grid-template-columns:1fr}.stats{gap:8px}.card{padding:18px}}@media(max-width:600px){aside{position:static;width:100%;height:auto;flex-direction:row;flex-wrap:wrap;padding:15px}.brand{width:100%}.edition,.sidebar-foot{display:none}.nav{padding:8px}main{margin:0;padding:20px}.top{gap:10px}.stats{grid-template-columns:1fr 1fr 1fr}.stat{padding:12px}table{display:block;overflow:auto}}
 .rules{margin-top:16px;border:1px solid #d6e4df;border-radius:12px;padding:14px}
@@ -11,9 +11,33 @@
 .review-row a{margin-right:10px}.decisions{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:14px}
 .decisions details{padding:12px;background:#f3f7f6;border-radius:10px;overflow-wrap:anywhere}
 @media(max-width:760px){.review-row,.decisions{grid-template-columns:1fr}}
-</style></head><body>
-<aside><div class="brand"><b>◈</b> 分子编辑</div><div class="edition">LITERATURE WORKSPACE</div><button class="nav active" data-view="new">＋　新建任务</button><button class="nav" data-view="jobs">☷　任务列表</button><button class="nav" data-view="review">◎　边界待确认</button><button class="nav" data-view="library">▤　文献库</button><button class="nav" data-view="settings">⚙　设置</button><div class="sidebar-foot"><span class="dot"></span>本地工作空间<br><span id="model-sidebar">DeepSeek 尚未启用</span></div></aside>
-<main><div class="top"><div><div class="eyebrow">PRECISION MOLECULAR EDITING</div><h1 id="page-title">为研究准备下一篇文献</h1><p id="page-sub">查找、下载与核对正文和 Supporting Information。</p></div><span class="tag">阶段 01 · 文献获取</span></div>
+.comparison{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:14px;margin:18px 0}.comparison img{display:block;background:white;width:100%;height:230px;object-fit:contain;margin:8px 0}.comparison code{overflow-wrap:anywhere}.decisions{display:flex;flex-wrap:wrap;gap:10px}#conflict-list{display:grid;gap:16px;margin-top:16px}
+</style><link rel="stylesheet" href="/workbench.css"></head><body>
+<aside>
+ <div class="brand"><svg viewBox="0 0 40 40" width="38" height="38" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m19 5 12 7v14l-12 7-12-7V12zM19 5v12l12 9M19 17 7 26"/><g fill="#f0f5ed"><circle cx="19" cy="5" r="3.5"/><circle cx="7" cy="26" r="3.5"/><circle cx="31" cy="26" r="3.5"/></g></svg><div>分子编辑<small>PRECISION LAB</small></div></div>
+ <div class="nav-label">研究流程</div>
+ <button class="nav active" data-view="new"><i>01</i>检索与筛选</button>
+ <button class="nav" data-view="extract"><i>02</i>提取流水线</button>
+ <button class="nav" data-view="conflicts"><i>03</i>审核与裁决</button>
+ <button class="nav" data-view="export"><i>04</i>数据集导出</button>
+ <div class="nav-label">工作空间</div>
+ <button class="nav" data-view="library"><i>▤</i>文献库</button>
+ <button class="nav" data-view="settings"><i>⚙</i>工作空间设置</button>
+ <div class="sidebar-foot"><span class="dot"></span>本地工作空间<br><span id="model-sidebar">正在检查模型</span></div>
+</aside>
+<main>
+<div class="top">
+ <div><div class="eyebrow" id="section-label">01　/　DISCOVERY</div><h1 id="page-title">检索与筛选</h1><p id="page-sub">通过论文清单或主题检索获取文献，核对正文与补充材料。</p></div>
+ <div id="overview" aria-label="工作台概览"></div>
+</div>
+<div class="subnav" id="discover-tabs">
+ <button data-tab="new" class="active">新建任务</button><button data-tab="jobs">下载与门禁进度</button><button data-tab="review">边界文献确认</button>
+</div>
+<div class="subnav" id="audit-tabs" hidden>
+ <button data-tab="conflicts">结构分歧裁决</button><button data-tab="records">反应级审阅台</button>
+</div>
+<div id="batch-bar" class="toolbar" hidden><label for="batch">下载任务</label><select id="batch"></select><button id="batch-refresh">刷新</button></div>
+<div id="no-batch" class="card empty" hidden><h2>还没有通过门禁的任务</h2><p>在主题检索中启用精准筛选，完成全文复核后即可选择任务。</p><button data-go="new" class="primary">前往检索</button></div>
 <section id="view-new" class="view active"><div class="grid"><div class="card"><h2>添加下载任务</h2><div class="tabs"><button id="papers-tab" class="active">论文清单</button><button id="topic-tab">主题检索</button></div><div id="papers-input"><label for="papers">DOI、论文标题或链接</label><textarea id="papers" placeholder="每行一篇论文，例如：&#10;10.1038/s41467-021-24174-w&#10;或粘贴论文标题、出版社链接"></textarea><div class="hint">支持混合输入。重复 DOI 自动合并；每批默认最多下载 5 篇。</div></div><div id="topic-input" hidden><label for="topic">研究主题或关键词</label><textarea id="topic" placeholder="例如：skeletal editing nitrogen insertion&#10;可描述研究方向，也可直接输入英文检索式。"></textarea><div class="hint">默认手动选择候选。启用精准筛选后，符合规则的论文可自动下载。</div>
 <details class="rules"><summary>精准筛选与防杂质规则</summary>
 <label><input id="smart" type="checkbox">启用多源检索和两级复核</label>
@@ -30,8 +54,63 @@
 <section id="view-jobs" class="view"><div id="stats" class="stats"></div><div class="card"><div class="actions" style="justify-content:space-between;margin-bottom:14px"><h2 style="margin:0">下载任务</h2><button id="refresh">刷新</button></div><div id="job-list"></div></div><div id="job-detail"></div></section>
 <section id="view-review" class="view"><div class="actions"><button id="refresh-review">刷新清单</button></div><div id="review-list"></div></section>
 <section id="view-library" class="view"><div class="card"><h2>文献与文件</h2><p class="hint">正文与 SI 独立登记；不同版本及待核对文件均保留。点击文件下载到本机。</p><div id="library-list"></div></div></section>
-<section id="view-settings" class="view"><div class="grid"><div class="card"><h2>下载与浏览器</h2><div class="field"><label for="source-order">公开来源尝试顺序</label><select id="source-order"><option value="scholar">Google Scholar → 出版社 → 备用来源</option><option value="publisher">出版社 → Google Scholar → 备用来源</option></select></div><div class="field"><label class="checkbox"><input type="checkbox" id="fallback-enabled">启用备用来源</label><input id="fallback-url" type="text" placeholder="https://sci-hub.st"></div><div class="field"><label for="proxy">HTTP(S) 代理（可留空）</label><input id="proxy" type="text" placeholder="http://proxy.example:port"><p class="hint">浏览器与HTTP使用同一代理配置；界面不接收内嵌账号密码。</p></div><div class="field"><label class="checkbox"><input type="checkbox" id="fake-ip">兼容代理 Fake-IP DNS（198.18.0.0/15）</label><p class="hint">仅用于当前代理网络；本机及内网地址仍被拒绝。</p></div><div class="split"><div class="field"><label for="max-papers">每批论文上限</label><input type="number" id="max-papers" min="1" max="100"></div><div class="field"><label for="max-results">检索候选上限</label><input type="number" id="max-results" min="1" max="100"></div></div></div><div class="card"><h2>DeepSeek 与预算</h2><div id="key-status" class="notice"></div><div class="field"><label class="checkbox"><input type="checkbox" id="agent-enabled">启用 DeepSeek 下载 Agent</label><p class="hint">仅发送检索任务与必要页面快照；不发送密钥或其他项目文件。</p></div><div class="field"><label for="model">模型名称</label><input id="model" type="text"></div><div class="split"><div class="field"><label for="max-calls">每批模型调用上限</label><input type="number" id="max-calls" min="0"></div><div class="field"><label for="max-tokens">每批 token 上限</label><input type="number" id="max-tokens" min="0"></div></div><p class="hint">达到预算保存进度。设置应用于新任务及手动继续的任务；不会自动开始调用。</p><button class="primary" id="save-settings">保存设置</button></div></div></section>
-<div class="footnote">PRECISION MOLECULAR EDITING　 /　 本地文献获取 · 来源可追溯 · 与实验提取分开运行</div></main><div id="toast" role="status"></div>
+<section class="view" id="view-extract">
+ <div class="card">
+  <div class="spread"><h2>提取与结构交叉比对</h2><span id="run-status"></span></div>
+  <div id="budget-info"></div>
+  <div class="actions"><button id="dry-run">预览版式与预算</button><button id="v2-run" class="primary">启动提取与交叉比对</button><button id="recompile">仅重新编译</button><button data-go="settings" class="plain">模型设置 ↗</button></div>
+  <div id="progress"></div>
+ </div>
+ <div id="layout-summary"></div>
+ <div class="card"><div class="spread"><h2>反应与映射</h2><button data-go="records">进入审阅台 →</button></div><div id="reaction-stats"></div><div id="diagnostics"></div></div>
+</section>
+<section class="view" id="view-records">
+ <div class="card compact">
+ <div class="toolbar filters">
+  <input type="search" id="rq" aria-label="搜索反应" placeholder="搜索反应 ID、DOI、SMILES 或类别">
+  <select id="rf" aria-label="审阅状态"><option value="all">全部反应</option><option value="mapped">已映射</option><option value="conflicts">结构分歧</option><option value="reviewed">已通过</option><option value="excluded">已剔除</option></select>
+  <select id="rp" aria-label="样本标签"><option value="all">全部标签</option><option value="true">正样本</option><option value="false">负样本</option></select>
+  <button data-go="export">前往导出 →</button>
+ </div>
+ <div class="scroll"><table id="reaction-table"><thead><tr><th>反应 / 来源</th><th>底物 → 产物</th><th>类别与产率</th><th>交叉比对 / 人审</th><th>操作</th></tr></thead><tbody></tbody></table></div>
+ <div class="spread pager"><span id="r-total"></span><div class="actions"><button id="prev">上一页</button><button id="next">下一页</button></div></div>
+ </div>
+</section>
+<dialog id="drawer"><div class="spread"><h2>反应详情</h2><button id="close-drawer" aria-label="关闭详情">关闭 ×</button></div><div id="details"></div></dialog>
+<section class="view" id="view-export">
+ <div class="card">
+  <h2>选择数据集档位</h2>
+  <div class="split">
+   <label class="tier"><input type="radio" name="tier" value="cross-verified" checked><span>快速迭代 <small>cross-verified</small><p>结构和映射通过校验，正负标签明确。保留草稿状态。</p></span></label>
+   <label class="tier"><input type="radio" name="tier" value="human-reviewed"><span>严格发布 <small>human-reviewed</small><p>仅纳入经人工确认、且标注指纹仍一致的反应。</p></span></label>
+  </div>
+  <div class="actions"><label class="checkbox"><input type="checkbox" id="kg">DrugEdit-KG CSV</label><label class="checkbox"><input type="checkbox" id="parquet">Parquet</label><button id="do-export" class="primary">导出数据集</button></div>
+ </div>
+ <div id="results"></div>
+</section>
+<section id="view-conflicts" class="view"><button id="reload-conflicts">刷新分歧</button><div id="conflict-list"></div></section>
+<section id="view-settings" class="view"><div id="v2-settings" class="card">
+<div class="spread"><h2>V2 提取与推理</h2><button class="primary" id="save-v2">保存提取设置</button></div>
+<div id="ready" class="actions"></div>
+<p class="hint">密钥只从服务端环境读取。开启模型后，启动提取会向所选服务发送局部原文和裁剪图。</p>
+<div class="split">
+ <div>
+  <label class="checkbox"><input type="checkbox" id="v-enabled">启用提取模型</label>
+  <label>DeepSeek 文本模型<input type="text" id="v-model" placeholder="使用项目默认模型"></label>
+  <label>视觉模型端点<input type="text" id="v-endpoint" placeholder="完整的 Chat Completions 地址"></label>
+  <label>视觉模型名称<input type="text" id="v-vision"></label>
+  <div class="split"><label>调用上限<input type="number" min="0" id="v-calls"></label><label>Token 上限<input type="number" min="0" id="v-tokens"></label></div>
+ </div>
+ <div>
+  <label>运行设备<select id="device"><option value="auto">自动选择</option><option value="cuda:0">CUDA · GPU 0</option><option value="cpu">CPU</option></select></label>
+  <label>MolScribe 项目内权重路径<input type="text" id="checkpoint"></label>
+  <label>本地 ML 服务地址<input type="text" id="ml-url" placeholder="留空使用进程内推理"></label>
+  <label>服务端口<input type="number" min="1" max="65535" id="ml-port"></label>
+  <div class="actions"><label class="checkbox"><input type="checkbox" id="v-kg">默认导出 KG</label><label class="checkbox"><input type="checkbox" id="v-parquet">默认导出 Parquet</label></div>
+ </div>
+</div>
+</div><div class="grid"><div class="card"><h2>下载与浏览器</h2><div class="field"><label for="source-order">公开来源尝试顺序</label><select id="source-order"><option value="scholar">Google Scholar → 出版社 → 备用来源</option><option value="publisher">出版社 → Google Scholar → 备用来源</option></select></div><div class="field"><label class="checkbox"><input type="checkbox" id="fallback-enabled">启用备用来源</label><input id="fallback-url" type="text" placeholder="https://sci-hub.st"></div><div class="field"><label for="proxy">HTTP(S) 代理（可留空）</label><input id="proxy" type="text" placeholder="http://proxy.example:port"><p class="hint">浏览器与HTTP使用同一代理配置；界面不接收内嵌账号密码。</p></div><div class="field"><label class="checkbox"><input type="checkbox" id="fake-ip">兼容代理 Fake-IP DNS（198.18.0.0/15）</label><p class="hint">仅用于当前代理网络；本机及内网地址仍被拒绝。</p></div><div class="split"><div class="field"><label for="max-papers">每批论文上限</label><input type="number" id="max-papers" min="1" max="100"></div><div class="field"><label for="max-results">检索候选上限</label><input type="number" id="max-results" min="1" max="100"></div></div></div><div class="card"><h2>DeepSeek 与预算</h2><div id="key-status" class="notice"></div><div class="field"><label class="checkbox"><input type="checkbox" id="agent-enabled">启用 DeepSeek 下载 Agent</label><p class="hint">仅发送检索任务与必要页面快照；不发送密钥或其他项目文件。</p></div><div class="field"><label for="model">模型名称</label><input id="model" type="text"></div><div class="split"><div class="field"><label for="max-calls">每批模型调用上限</label><input type="number" id="max-calls" min="0"></div><div class="field"><label for="max-tokens">每批 token 上限</label><input type="number" id="max-tokens" min="0"></div></div><p class="hint">达到预算保存进度。设置应用于新任务及手动继续的任务；不会自动开始调用。</p><button class="primary" id="save-settings">保存设置</button></div></div></section>
+<div class="footnote">PRECISION MOLECULAR EDITING　 /　 本地科研工作台 · 来源可追溯</div></main><div id="toast" role="status"></div>
 <script>
 let mode='papers',activeJob=null,currentView='new',settings={},polling=false;
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -40,7 +119,6 @@ function badge(s){let cls=['complete','verified'].includes(s)?'good':['failed','
 function toast(t){$('#toast').textContent=t;$('#toast').style.display='block';setTimeout(()=>$('#toast').style.display='none',5000)}
 async function api(url,options={}){let r=await fetch(url,{...options,headers:options.body instanceof FormData?{}:{'Content-Type':'application/json'}});let d=await r.json();if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:JSON.stringify(d.detail));return d}
 function safely(fn){return async(...args)=>{try{await fn(...args)}catch(e){toast(e.message)}}}
-function switchView(view){currentView=view;document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id==='view-'+view));document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active',n.dataset.view===view));let titles={review:['边界待确认','核对原文后决定是否下载或进入抽取清单。放行不代表化学审核通过。'],new:['为研究准备下一篇文献','查找、下载与核对正文和 Supporting Information。'],jobs:['任务与处理进度','保留每一步尝试；随时暂停，稍后继续。'],library:['你的文献库','正文、附件与来源，集中在一个地方。'],settings:['工作空间设置','配置获取来源与模型预算。']};$('#page-title').textContent=titles[view][0];$('#page-sub').textContent=titles[view][1];if(view==='jobs')refreshJobs();if(view==='review')refreshReview();if(view==='library')refreshLibrary();if(view==='settings')loadSettings()}
 document.querySelectorAll('.nav').forEach(n=>n.onclick=()=>switchView(n.dataset.view));
 function setMode(m){mode=m;$('#papers-input').hidden=m!=='papers';$('#topic-input').hidden=m!=='topic';$('#papers-tab').classList.toggle('active',m==='papers');$('#topic-tab').classList.toggle('active',m==='topic');$('#submit').textContent=m==='topic'?'检索候选论文 →':'创建下载任务 →';$('#preview-result').innerHTML=''}
 $('#papers-tab').onclick=()=>setMode('papers');$('#topic-tab').onclick=()=>setMode('topic');
@@ -55,7 +133,7 @@ if(mode==='topic' && $('#smart').checked) rules.triage={
 return {...rules,mode,inputs:mode==='papers'?$('#papers').value.split('\n').map(x=>x.trim()).filter(Boolean):[],topic:mode==='topic'?$('#topic').value.trim():''}}
 $('#preview').onclick=safely(async()=>{let d=await api('/api/preview',{method:'POST',body:JSON.stringify(payload())});$('#preview-result').innerHTML=`<details open><summary>处理范围与预算（无网络、无模型调用）</summary><pre>${esc(JSON.stringify(d,null,2))}</pre></details>`});
 $('#submit').onclick=safely(async()=>{$('#submit').disabled=true;try{let d=await api('/api/jobs',{method:'POST',body:JSON.stringify(payload())});activeJob=d.id;switchView('jobs');await showJob(d.id)}finally{$('#submit').disabled=false}});
-async function refreshJobs(){try{let jobs=await api('/api/jobs');$('#stats').innerHTML=[['任务总数',jobs.length],['处理中',jobs.filter(j=>j.status==='running').length],['需要处理',jobs.filter(j=>!['running','queued','complete','cancelled'].includes(j.status)).length]].map(([label,n])=>`<div class="stat"><b>${n}</b><span>${label}</span></div>`).join('');$('#job-list').innerHTML=jobs.length?`<table><thead><tr><th>任务</th><th>创建时间</th><th>状态</th><th></th></tr></thead><tbody>${jobs.map(j=>`<tr><td><a href="#" data-job="${j.id}">${j.id}</a><small>${esc(j.error)}</small></td><td>${esc(new Date(j.created_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))}</td><td>${badge(j.status)}</td><td><button data-job="${j.id}">查看</button></td></tr>`).join('')}</tbody></table>`:'<div class="empty">还没有任务。从论文清单或研究主题开始。</div>';document.querySelectorAll('[data-job]').forEach(n=>n.onclick=safely(async e=>{e.preventDefault();activeJob=n.dataset.job;await showJob(activeJob)}));if(activeJob)await showJob(activeJob)}catch(e){toast(e.message)}}
+async function refreshJobs(){try{let [jobs,ready]=await Promise.all([api('/api/jobs'),api('/api/v2/eligible-jobs')]);$('#stats').innerHTML=[['任务总数',jobs.length],['处理中',jobs.filter(j=>j.status==='running').length],['需要处理',jobs.filter(j=>!['running','queued','complete','cancelled'].includes(j.status)).length]].map(([label,n])=>`<div class="stat"><b>${n}</b><span>${label}</span></div>`).join('');$('#job-list').innerHTML=jobs.length?`<table><thead><tr><th>任务</th><th>创建时间</th><th>状态</th><th></th></tr></thead><tbody>${jobs.map(j=>`<tr><td><a href="#" data-job="${j.id}">${j.id}</a><small>${esc(j.error)}</small></td><td>${esc(new Date(j.created_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))}</td><td>${badge(j.status)}${ready.some(x=>x.jid===j.id)?'<button class="plain" data-extract="'+esc(j.id)+'">清单就绪 → 提取</button>':''}</td><td><button data-job="${j.id}">查看</button></td></tr>`).join('')}</tbody></table>`:'<div class="empty">还没有任务。从论文清单或研究主题开始。</div>';document.querySelectorAll('[data-job]').forEach(n=>n.onclick=safely(async e=>{e.preventDefault();activeJob=n.dataset.job;await showJob(activeJob)}));document.querySelectorAll('[data-extract]').forEach(b=>b.onclick=()=>{batchId=b.dataset.extract;switchView('extract')});if(activeJob)await showJob(activeJob)}catch(e){toast(e.message)}}
 $('#refresh').onclick=refreshJobs;
 function paperRows(papers,selectable=false){return `<table><thead><tr>${selectable?'<th>选择</th>':''}<th>论文</th><th>正文</th><th>SI</th><th>文件／导入</th></tr></thead><tbody>${papers.map(p=>`<tr>${selectable?`<td><input aria-label="选择论文" type="checkbox" class="paper-choice" value="${p.id}" ${p.selected?'checked':''}></td>`:''}<td><div class="paper-title">${esc(p.data.title||p.data.doi||p.data.url)}</div><small>${esc(p.data.doi||'DOI 待核对')}</small>${badge(p.status)}${p.data.triage?badge(p.data.triage.status):""}${p.data.blocked_steps?.map(b=>`<small>${esc(({captcha:'需要人工验证',login_required:'需要登录',rate_limited:'来源限流',access_restricted:'访问受限'})[b.reason]||b.reason)} · ${esc((()=>{try{return new URL(b.url).hostname}catch{return '来源页面'}})())}</small>`).join('')||''}</td><td>${badge(p.data.paper_status||'not_found')}</td><td>${badge(p.data.si_status||'not_found_not_proven_absent')}</td><td>${p.assets.map(a=>`<div><a href="/api/files/${a.id}" target="_blank" rel="noopener">${esc(a.data.source_link_text||(a.role==='si'?'SI':'正文'))} · ${a.sha256.slice(0,8)}</a> ${badge(a.data.identity.status)}<small>${esc(a.data.identity.reason)}</small></div>`).join('')}<div class="actions" style="margin-top:8px"><button data-import="${p.id}" data-role="paper">导入正文</button><button data-import="${p.id}" data-role="si">导入SI</button></div></td></tr>`).join('')}</tbody></table>`}
 function bindImports(root){root.querySelectorAll('[data-import]').forEach(b=>b.onclick=()=>{let input=document.createElement('input');input.type='file';input.accept='.pdf,.zip';input.onchange=safely(async()=>{if(!input.files.length)return;let data=new FormData();data.append('file',input.files[0]);await api(`/api/import/${b.dataset.import}?role=${b.dataset.role}`,{method:'POST',body:data});toast('文件已导入，身份核对结果已保存');if(currentView==='library')refreshLibrary();else showJob(activeJob)});input.click()})}
@@ -102,5 +180,32 @@ $('#refresh-review').onclick=refreshReview;
 async function refreshLibrary(){try{let ps=await api('/api/library');$('#library-list').innerHTML=ps.length?paperRows(ps):'<div class="empty">文献库为空。完成下载或导入文件后会显示在这里。</div>';bindImports($('#library-list'))}catch(e){toast(e.message)}}
 async function loadSettings(){settings=await api('/api/settings');$('#source-order').value=settings.source_order[0];$('#fallback-enabled').checked=settings.fallback_enabled;$('#fallback-url').value=settings.fallback_url;$('#proxy').value=settings.proxy;$('#fake-ip').checked=settings.allow_fake_ip_dns;$('#max-papers').value=settings.max_papers;$('#max-results').value=settings.max_results;$('#agent-enabled').checked=settings.agent_enabled;$('#model').value=settings.model;$('#max-calls').value=settings.max_calls;$('#max-tokens').value=settings.max_total_tokens;$('#key-status').textContent=settings.api_key_configured?'本地检测到API密钥。付费调用仍由下方开关控制。':'尚未配置API密钥。后续在项目 .env 中设置 DEEPSEEK_API_KEY；界面不显示或保存密钥。';$('#model-sidebar').textContent=settings.agent_enabled?(settings.api_key_configured?'DeepSeek Agent 已启用':'等待 DeepSeek 密钥'):'DeepSeek Agent 未启用'}
 $('#save-settings').onclick=safely(async()=>{let first=$('#source-order').value;let data={source_order:first==='scholar'?['scholar','publisher','fallback']:['publisher','scholar','fallback'],fallback_enabled:$('#fallback-enabled').checked,fallback_url:$('#fallback-url').value.trim(),proxy:$('#proxy').value.trim(),allow_fake_ip_dns:$('#fake-ip').checked,max_papers:+$('#max-papers').value,max_results:+$('#max-results').value,agent_enabled:$('#agent-enabled').checked,model:$('#model').value.trim(),max_calls:+$('#max-calls').value,max_total_tokens:+$('#max-tokens').value};await api('/api/settings',{method:'PUT',body:JSON.stringify(data)});toast('设置已保存');await loadSettings()});
+async function refreshConflicts(){
+ const list=$('#conflict-list'), id=batchId, rows=(await api('/api/v2/conflicts')).filter(r=>!id||r.job_id===id);
+ if(currentView!=='conflicts'||id!==batchId)return;
+ list.replaceChildren();
+ if(!rows.length)list.textContent='暂无待裁决结构。运行 V2 抽取后，双路识别冲突会列在这里。';
+ for(const row of rows){
+  const base='/api/v2/conflicts/'+encodeURIComponent(row.job_id)+'/'+encodeURIComponent(row.conflict_id)+'/';
+  const card=document.createElement('article');card.className='card';
+  const reasons={hrms_mismatch:'HRMS 实测值不符',invalid_graph:'结构无法解析',formula_mismatch:'分子式不符',neutral_mass_mismatch:'精确质量不符',graph_mismatch:'结构不一致'};
+  card.innerHTML='<h2>'+esc(row.label)+' · '+(row.side==='product'?'产物':'底物')+' · '+esc(reasons[row.reason]||row.reason)+'</h2>'+
+   '<p class="hint">'+esc(row.doi||row.job_id)+' · '+(row.role==='si'?'SI':'正文')+' 第 '+esc(row.page)+' 页</p>'+
+   '<div class="comparison">'+[['png','原文裁剪'],['ocsr','A · OCSR'],['vision','B · 多模态模型']].map(([key,title])=>
+    '<div><b>'+title+'</b><img loading="lazy" alt="'+title+'" src="'+base+key+'"><code>'+esc(row[key])+'</code></div>').join('')+'</div>'+
+   '<div class="field"><input type="text" maxlength="2000" placeholder="手动修正 SMILES" aria-label="手动修正 SMILES"><input type="text" maxlength="1000" placeholder="裁决备注（可选）" aria-label="裁决备注"></div>'+
+   '<div class="decisions"><button data-act="ocsr">采信 A</button><button data-act="vision">采信 B</button><button data-act="manual">提交修正</button><button data-act="exclude">剔除此实验</button></div>';
+  const buttons=card.querySelectorAll('button'), inputs=card.querySelectorAll('input');
+  buttons.forEach(b=>b.onclick=safely(async()=>{
+   buttons.forEach(x=>x.disabled=true);
+   try{
+    await api(base+'resolve',{method:'POST',body:JSON.stringify({action:b.dataset.act,smiles:inputs[0].value.trim(),note:inputs[1].value})});
+    toast('裁决已记录，已自动重编译');await refreshConflicts();await overview();list.firstElementChild?.scrollIntoView({block:'nearest'});
+   }finally{buttons.forEach(x=>x.disabled=false)}
+  }));
+  list.append(card);
+ }
+}
+$('#reload-conflicts').onclick=safely(refreshConflicts);
 loadSettings().catch(e=>toast(e.message));setInterval(async()=>{if(currentView==='jobs'&&!polling&&!document.querySelector('.paper-choice:checked')){polling=true;try{await refreshJobs()}finally{polling=false}}},4000);
-</script></body></html>
+</script><script src="/workbench.js"></script></body></html>

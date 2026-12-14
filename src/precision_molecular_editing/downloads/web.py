@@ -27,7 +27,9 @@ def create_app(config_path):
     if Path(cfg["env_file"]).exists():
         load_env(cfg["env_file"])
     gate = AccessGate()
+    from ..extraction_v2.workbench import V2WorkbenchService
     service = Service(cfg)
+    workbench = V2WorkbenchService(service, PROJECT)
     pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="paper-download")
     futures = {}
 
@@ -38,9 +40,11 @@ def create_app(config_path):
             if not future.done():
                 service.control(jid, "pause")
         pool.shutdown(wait=True, cancel_futures=True)
+        workbench.pool.shutdown(wait=True)
 
     app = FastAPI(title="分子编辑 · 文献下载", lifespan=lifespan)
     app.state.service = service
+    app.state.workbench = workbench
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -225,6 +229,118 @@ def create_app(config_path):
     def manifest(jid: str):
         service.store.job(jid)
         return service.export(jid)
+
+    @app.get("/workbench.js")
+    def workbench_script():
+        return FileResponse(Path(__file__).with_name("workbench.js"), media_type="application/javascript")
+
+    @app.get("/workbench.css")
+    def workbench_style():
+        return FileResponse(Path(__file__).with_name("workbench.css"), media_type="text/css")
+
+    @app.get("/api/overview")
+    def overview():
+        return workbench.overview()
+
+    @app.get("/api/v2/settings")
+    def v2_settings():
+        return workbench.settings()
+
+    @app.put("/api/v2/settings")
+    def update_v2(body: dict):
+        return workbench.settings(body)
+
+    @app.get("/api/v2/eligible-jobs")
+    def eligible_jobs():
+        return workbench.eligible_jobs()
+
+    @app.post("/api/v2/jobs/{jid}/dry-run")
+    def v2_preview(jid: str):
+        return workbench.dry_run(jid)
+
+    @app.post("/api/v2/jobs/{jid}/run")
+    def start_v2(jid: str, body: dict | None = None):
+        if body and body.keys() - {"mode"}:
+            raise ValueError("仅支持选择运行模式")
+        return workbench.start(jid, (body or {}).get("mode", "run"))
+
+    @app.get("/api/v2/jobs/{jid}")
+    def progress(jid: str):
+        return workbench.details(jid)
+
+    @app.get("/api/v2/jobs/{jid}/records")
+    def records(jid: str, filter: str = "all", positive: str = "all", q: str = "", page: int = 1, page_size: int = 15):
+        return workbench.records(jid, filter, positive, q, page, page_size)
+
+    @app.get("/api/v2/jobs/{jid}/records/{rid}/svg")
+    def structures(jid: str, rid: str):
+        return workbench.svg(jid, rid)
+
+    @app.post("/api/v2/jobs/{jid}/records/{rid}/review")
+    def review(jid: str, rid: str, body: dict):
+        return workbench.review_record(jid, rid, body)
+
+    @app.post("/api/v2/jobs/{jid}/export")
+    def dataset(jid: str, body: dict):
+        return workbench.export(jid, body)
+
+    @app.get("/api/v2/jobs/{jid}/download/{tier}/{artifact}")
+    def artifact_download(jid: str, tier: str, artifact: str):
+        from fastapi.responses import Response
+        name, data = workbench.download(jid, tier, artifact)
+        return Response(data, media_type="application/zip" if name.endswith(".zip") else "application/octet-stream",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+    conflict_root = workbench.root
+
+    def pending(root):
+        from .._vendor.io import iter_jsonl
+        path = root / "structure_conflicts.jsonl"
+        if path.is_file():
+            for item in iter_jsonl(path):
+                if item["check"]["status"] == "structure_conflict":
+                    yield item
+
+    @app.get("/api/v2/conflicts")
+    def conflicts():
+        result = []
+        for job in service.store.query("SELECT id FROM jobs"):
+            for item in pending(conflict_root(job["id"])):
+                result.append({"job_id": job["id"], "page": item["source"]["page"], "role": item["source"]["role"],
+                               **{k: item[k] for k in ("conflict_id", "doi", "side", "label")},
+                               **{k: item["check"][k] for k in ("reason", "ocsr", "vision")}})
+        return result
+
+    @app.get("/api/v2/conflicts/{jid}/{cid}/{view}")
+    def structure_image(jid: str, cid: str, view: str):
+        from fastapi.responses import Response
+        from ..chemistry_ml.cross_verify import svg
+        from ..extraction_v2.layout import sha
+        root = conflict_root(jid)
+        item = next((r for r in pending(root) if r["conflict_id"] == cid), None)
+        if not item or view not in ("png", "ocsr", "vision"):
+            raise HTTPException(404)
+        if view == "png":
+            path = root / "images" / (item["image_sha256"] + ".png")
+            if not path.resolve().is_relative_to(root.resolve()) or not path.is_file() or sha(path) != item["image_sha256"]:
+                raise HTTPException(409, "原图缺失或已变化")
+            return FileResponse(path, media_type="image/png")
+        state = json.loads((root / "state.json").read_text())
+        return Response(svg(item["check"][view], state["ml"].get("abbreviations")), media_type="image/svg+xml")
+
+    @app.post("/api/v2/conflicts/{jid}/{cid}/resolve")
+    def adjudicate(jid: str, cid: str, body: dict):
+        import httpx
+        from ..extraction_v2.pipeline import resolve
+        action, note, smiles = body.get("action"), body.get("note", ""), body.get("smiles")
+        if action not in ("ocsr", "vision", "manual", "exclude") or not isinstance(note, str) or len(note) > 1000:
+            raise ValueError("裁决选项或备注无效")
+        if action == "manual" and (not isinstance(smiles, str) or not 0 < len(smiles) <= 2000):
+            raise ValueError("请输入修正后的 SMILES")
+        try:
+            return resolve(conflict_root(jid), cid, action, smiles, note)
+        except (ImportError, RuntimeError, OSError, httpx.HTTPError) as exc:
+            raise HTTPException(409, "请检查 V2 的文件、映射环境和导出配置") from exc
 
     return app
 

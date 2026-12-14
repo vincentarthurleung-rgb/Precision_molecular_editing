@@ -24,3 +24,11 @@ build/
 !/configs/downloads_validation.json
 !/configs/downloads.template.json
 /PROJECT_LOCATION.txt
+!/configs/v2.template.json
+weights/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.bin

@@ -133,6 +133,9 @@ def test_end_to_end_approval_and_manifest_integrity(setup, tmp_path):
         assert paper["section_hints"]["core_editing_sections"] == ["General procedure"]
         assert not manifest["chemistry_extraction_started"]
         assert paper["triage_report"]["yield_signal_hits"][0]["page"] == 1
+        from precision_molecular_editing.extraction_v2.layout import manifest_papers
+        path = service.store.root / "jobs" / jid / "eligible-manifest.json"
+        assert manifest_papers(path) == [paper]
         Path(paper["assets"][0]["path"]).write_bytes(b"tampered")
         assert not client.get(url).json()["papers"]
 

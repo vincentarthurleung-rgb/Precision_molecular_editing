@@ -7,10 +7,15 @@ name = "precision-molecular-editing"
 version = "0.1.0"
 description = "Independent source-grounded ChemIR literature extraction pipeline"
 requires-python = ">=3.10"
-dependencies = ["httpx>=0.27,<1", "jsonschema>=4,<5", "rdkit"]
+dependencies = ["httpx>=0.27,<1", "jsonschema>=4,<5", "rdkit", "Pillow>=9"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9"]
+ml = [
+    "torch>=2.7", "torchvision>=0.22", "rxnmapper>=0.4,<1", "transformers>=4.40,<5",
+    "MolScribe @ https://github.com/thomas0809/MolScribe/archive/7296a30413eb55436702011efdff78131f66d162.zip",
+]
+parquet = ["pyarrow>=16"]
 downloads = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "playwright>=1.50,<2", "python-multipart>=0.0.20,<1", "pypdf>=5,<7", "beautifulsoup4>=4.12,<5", "httpx[socks]>=0.27,<1"]
 cloudflare = ["PyJWT[crypto]>=2.10,<3"]
 
@@ -22,7 +27,7 @@ where = ["src"]
 include = ["precision_molecular_editing*"]
 
 [tool.setuptools.package-data]
-precision_molecular_editing = ["_policy_sources/*.txt", "_policy_sources/*.json", "downloads/*.html", "_vendor/chemir/*.json", "_vendor/chemir/*.sql", "_vendor/chemir/chemir_v3/*.json"]
+precision_molecular_editing = ["_policy_sources/*.txt", "_policy_sources/*.json", "downloads/*.html", "downloads/*.css", "downloads/*.js", "_vendor/chemir/*.json", "_vendor/chemir/*.sql", "_vendor/chemir/chemir_v3/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

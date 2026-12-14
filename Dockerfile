@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY pyproject.toml .env.example ./
 COPY src/ src/
 COPY scripts/bootstrap.py scripts/bootstrap.py
-COPY configs/downloads.template.json configs/downloads.template.json
+COPY configs/downloads.template.json configs/v2.template.json configs/
 RUN python -m pip install --no-cache-dir -e ".[downloads,cloudflare]" \
     && python -m playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*

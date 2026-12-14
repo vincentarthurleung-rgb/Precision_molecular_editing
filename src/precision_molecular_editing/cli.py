@@ -15,6 +15,10 @@ def main():
     check.add_argument("--json", action="store_true")
     sub.add_parser("dry-run")
     sub.add_parser("run")
+    for name in ("v2-dry-run", "v2-run", "v2-export", "v2-ml-serve"):
+        sub.add_parser(name)
+    sub.add_parser("v2-export-dataset").add_argument(
+        "--tier", choices=("cross-verified", "human-reviewed"), default="cross-verified")
     sub.add_parser("download-ui").add_argument("--port", type=port_number)
     for name in ("download-dry-run", "download-run"):
         sub.add_parser(name)
@@ -29,6 +33,21 @@ def main():
         return doctor(args.config, args.port, args.json)
     if not args.config:
         parser.error("该命令需要 --config <path>")
+    if args.command.startswith("v2-"):
+        from pathlib import Path
+        import httpx
+        try:
+            cfg = json.loads(Path(args.config).read_text())
+            if args.command == "v2-ml-serve":
+                from .chemistry_ml.ocsr import serve
+                serve(cfg)
+                return 0
+            from .extraction_v2.pipeline import run
+            result = run(cfg, args.command, getattr(args, "tier", "cross-verified"))
+        except (ValueError, KeyError, OSError, ImportError, RuntimeError, httpx.HTTPError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
     if args.command.startswith("download-"):
         from .downloads.config import load
         from .downloads.service import Service, preview

@@ -1,0 +1,19 @@
+{
+  "manifest": "outputs/downloads/jobs/REPLACE_JOB_ID/eligible-manifest.json",
+  "model": {
+    "enabled": false,
+    "provider": "deepseek",
+    "model": null,
+    "vision_endpoint": null,
+    "vision_model": null,
+    "max_calls": 10,
+    "max_total_tokens": 30000
+  },
+  "device": "auto",
+  "molscribe_checkpoint": "weights/molscribe.pth",
+  "ml_service_url": null,
+  "ml_port": 8766,
+  "parquet": false,
+  "drug_edit_kg": false,
+  "reviewed_records": null
+}
