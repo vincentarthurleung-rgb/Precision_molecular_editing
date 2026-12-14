@@ -23,7 +23,7 @@
  <div class="nav-label">工作空间</div>
  <button class="nav" data-view="library"><i>▤</i>文献库</button>
  <button class="nav" data-view="settings"><i>⚙</i>工作空间设置</button>
- <div class="sidebar-foot"><span class="dot"></span>本地工作空间<br><span id="model-sidebar">正在检查模型</span></div>
+ <div class="sidebar-foot"><span class="dot"></span>本地工作空间<br><span id="model-sidebar">正在检查模型</span><br><span id="app-version" class="hint"></span></div>
 </aside>
 <main>
 <div class="top">
@@ -89,7 +89,11 @@
  <div id="results"></div>
 </section>
 <section id="view-conflicts" class="view"><button id="reload-conflicts">刷新分歧</button><div id="conflict-list"></div></section>
-<section id="view-settings" class="view"><div id="v2-settings" class="card">
+<section id="view-settings" class="view"><div id="system-update" class="card">
+<div class="spread"><h2>软件版本与在线更新</h2><div class="actions"><button id="check-update">检查更新</button><button id="apply-update" class="primary" hidden>一键更新并重启</button></div></div>
+<p class="hint" id="version-info">正在读取本地版本信息…</p>
+<div id="update-result"></div>
+</div><div id="v2-settings" class="card">
 <div class="spread"><h2>V2 提取与推理</h2><button class="primary" id="save-v2">保存提取设置</button></div>
 <div id="ready" class="actions"></div>
 <p class="hint">密钥只从服务端环境读取。开启模型后，启动提取会向所选服务发送局部原文和裁剪图。</p>

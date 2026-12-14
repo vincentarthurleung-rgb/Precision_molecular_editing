@@ -13,6 +13,8 @@ def main():
     check.add_argument("--config", default=argparse.SUPPRESS)
     check.add_argument("--port", type=port_number)
     check.add_argument("--json", action="store_true")
+    inst = sub.add_parser("install-desktop", help="注册 Ubuntu 桌面图标与快捷方式")
+    inst.add_argument("--no-shortcut", action="store_true")
     sub.add_parser("dry-run")
     sub.add_parser("run")
     for name in ("v2-dry-run", "v2-run", "v2-export", "v2-ml-serve"):
@@ -20,6 +22,9 @@ def main():
     sub.add_parser("v2-export-dataset").add_argument(
         "--tier", choices=("cross-verified", "human-reviewed"), default="cross-verified")
     sub.add_parser("download-ui").add_argument("--port", type=port_number)
+    desk = sub.add_parser("desktop", help="以独立桌面软件窗口运行")
+    desk.add_argument("--port", type=port_number)
+    desk.add_argument("--backend", choices=("auto", "chromium", "pywebview"), default="auto")
     for name in ("download-dry-run", "download-run"):
         sub.add_parser(name)
     for name in ("source-dry-run", "source-index", "source-extract", "source-export", "source-integrate", "source-run"):
@@ -31,6 +36,16 @@ def main():
     args = parser.parse_args()
     if args.command == "doctor":
         return doctor(args.config, args.port, args.json)
+    if args.command == "install-desktop":
+        from pathlib import Path
+        import importlib.util
+        script = Path(__file__).resolve().parents[2] / "scripts/install_desktop.py"
+        spec = importlib.util.spec_from_file_location("pme_install_desktop", script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        result = mod.install_desktop(create_shortcut=not args.no_shortcut)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
     if not args.config:
         parser.error("该命令需要 --config <path>")
     if args.command.startswith("v2-"):
@@ -48,6 +63,9 @@ def main():
             parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
+    if args.command == "desktop":
+        from .desktop import run_desktop
+        return run_desktop(args.config, port=args.port, backend=args.backend)
     if args.command.startswith("download-"):
         from .downloads.config import load
         from .downloads.service import Service, preview

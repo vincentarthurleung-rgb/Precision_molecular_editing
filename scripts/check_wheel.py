@@ -3,7 +3,7 @@ from pathlib import Path
 import zipfile
 
 wheel = max((Path(__file__).resolve().parents[1] / 'dist').glob('*.whl'), key=lambda p: p.stat().st_mtime)
-required = ('extraction_v2/pipeline.py', 'chemistry_ml/ocsr.py', 'export_editpredict.py',
+required = ('desktop.py', 'updater.py', 'assets/pme-icon.svg', 'extraction_v2/pipeline.py', 'chemistry_ml/ocsr.py', 'export_editpredict.py',
             'downloads/ui.html', 'downloads/workbench.css', 'downloads/workbench.js', '_vendor/chemir/manage.py', '_vendor/chemir/schema.sql',
             '_vendor/chemir/method_registry.sql', '_vendor/chemir/method_policy_v1.json',
             '_vendor/chemir/chemir_v3/reaction.schema.json', '_policy_sources/relocation.json')

@@ -27,7 +27,7 @@ where = ["src"]
 include = ["precision_molecular_editing*"]
 
 [tool.setuptools.package-data]
-precision_molecular_editing = ["_policy_sources/*.txt", "_policy_sources/*.json", "downloads/*.html", "downloads/*.css", "downloads/*.js", "_vendor/chemir/*.json", "_vendor/chemir/*.sql", "_vendor/chemir/chemir_v3/*.json"]
+precision_molecular_editing = ["_policy_sources/*.txt", "_policy_sources/*.json", "assets/*.svg", "downloads/*.html", "downloads/*.css", "downloads/*.js", "_vendor/chemir/*.json", "_vendor/chemir/*.sql", "_vendor/chemir/chemir_v3/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

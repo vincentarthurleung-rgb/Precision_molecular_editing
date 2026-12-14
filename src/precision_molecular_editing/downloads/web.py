@@ -342,6 +342,44 @@ def create_app(config_path):
         except (ImportError, RuntimeError, OSError, httpx.HTTPError) as exc:
             raise HTTPException(409, "请检查 V2 的文件、映射环境和导出配置") from exc
 
+    @app.get("/api/system/version")
+    def system_version():
+        from ..updater import current_version
+        return current_version(PROJECT)
+
+    @app.post("/api/system/check-update")
+    def system_check_update():
+        from ..updater import check_update
+        return check_update(PROJECT)
+
+    @app.post("/api/system/update")
+    def system_update():
+        from ..updater import UpdateBlockedError, apply_update
+        try:
+            return apply_update(PROJECT, service=service, workbench=workbench)
+        except UpdateBlockedError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/system/restart")
+    def system_restart():
+        import signal
+        import threading
+        from ..desktop import RESTART_MARKER
+        from ..updater import UpdateBlockedError, ensure_no_running_jobs
+        if gate.host is not None:
+            raise HTTPException(403, "远程模式不允许通过网页重启后端")
+        try:
+            ensure_no_running_jobs(service, workbench)
+        except UpdateBlockedError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if os.environ.get("PME_DESKTOP_MODE") == "1":
+            marker = PROJECT / "work" / RESTART_MARKER
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("1", encoding="utf-8")
+            threading.Timer(0.25, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
+            return {"restarting": True, "mode": "desktop_managed"}
+        return {"restarting": False, "mode": "manual", "note": "请关闭并重新运行启动命令以加载新版本"}
+
     return app
 
 

@@ -49,7 +49,7 @@ function switchView(view){
  if(view==='jobs')refreshJobs();
  if(view==='review')refreshReview();
  if(view==='library')refreshLibrary();
- if(view==='settings'){safely(loadSettings)();safely(loadV2Settings)()}
+ if(view==='settings'){safely(loadSettings)();safely(loadV2Settings)();safely(loadSystemVersion)()}
  if(['extract','conflicts','records','export'].includes(view)){
   $('#view-'+view).classList.remove('active');
   safely(loadBatches)(seq);
@@ -252,3 +252,36 @@ $('#save-v2').onclick=safely(async()=>{
  await loadV2Settings(await send('/api/v2/settings',body,'PUT'));
  toast('提取设置已保存，下一次启动时生效');
 });
+async function loadSystemVersion(){
+ const v=await api('/api/system/version');
+ const tag='v'+v.version+(v.short_sha?' ('+v.short_sha+')':'')+' · '+(v.install_mode==='git'?'Git 托管':'ZIP 解压');
+ $('#app-version').textContent='版本 '+tag;
+ $('#version-info').textContent='当前版本：'+tag+(v.desktop_mode?' · 独立桌面窗口模式':'')+(v.working_tree_clean?'':'（本地源码有未提交改动）');
+}
+$('#check-update').onclick=safely(async()=>{
+ $('#check-update').disabled=true;
+ try{
+  const r=await send('/api/system/check-update',{});
+  $('#apply-update').hidden=!r.has_update||!r.can_auto_update;
+  if(!r.has_update){$('#update-result').innerHTML='<p class="hint">当前已是最新版本（'+esc(r.remote_short_sha||r.short_sha||'')+'）。</p>';return}
+  const list=(r.commits||[]).map(c=>'<li><code>'+esc(c)+'</code></li>').join('');
+  $('#update-result').innerHTML=(r.block_reason?'<div class="notice">'+esc(r.block_reason)+'</div>':'')+'<p>发现新版本（落后 '+nums(r.behind_count)+' 个提交，最新 <code>'+esc(r.remote_short_sha)+'</code>），本地配置与数据将完整保留：</p><ul>'+list+'</ul>';
+ }finally{$('#check-update').disabled=false}
+});
+$('#apply-update').onclick=safely(async()=>{
+ $('#apply-update').disabled=true;
+ try{
+  const r=await send('/api/system/update',{});
+  $('#update-result').innerHTML='<p>'+esc((r.log||[]).join('；'))+'</p>';
+  if(!r.restart_required){toast('当前已是最新版本');return}
+  toast('更新完成，正在重启工作台…');
+  const rs=await send('/api/system/restart',{});
+  if(!rs.restarting){$('#update-result').innerHTML+='<div class="notice">'+esc(rs.note||'请关闭并重新打开软件以生效')+'</div>';return}
+  for(let i=0;i<40;i++){
+   await new Promise(ok=>setTimeout(ok,500));
+   try{const h=await fetch('/healthz');if(h.ok){location.reload();return}}catch{}
+  }
+  toast('服务正在重启，请稍后手动刷新页面');
+ }finally{$('#apply-update').disabled=false}
+});
+safely(loadSystemVersion)();

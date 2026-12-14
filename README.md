@@ -11,13 +11,21 @@
 
 支持 **Ubuntu 22.04 / 24.04+**（Python `>= 3.10`），无需手动配置复杂环境。
 
-### 方式 1：Git 克隆启动（推荐）
+### 方式 1：Git 克隆启动（推荐，支持软件内一键更新）
 
 ```bash
 git clone https://github.com/vincentarthurleung-rgb/Precision_molecular_editing.git
 cd Precision_molecular_editing
 bash start.sh
 ```
+
+> **推荐：注册 Ubuntu 桌面图标（像本地软件一样双击打开）**  
+> 首次初始化完成后，执行一次桌面图标注册：
+> ```bash
+> ./run.sh install-desktop
+> ```
+> 之后无需再开终端，直接在 Ubuntu 应用菜单或桌面双击 **「分子精准编辑工作台」** 图标即可弹出独立软件窗口（无浏览器地址栏/标签页，关闭窗口自动退出后台服务）。  
+> **软件内一键更新**：在软件左侧 **「⚙ 工作空间设置 → 软件版本与在线更新」** 点击 **「检查更新 → 一键更新并重启」**，即可直接同步 GitHub 最新代码并完整保留本地 `.env`、配置文件、下载文献与提取数据。
 
 ### 方式 2：下载源码 ZIP 解压启动
 
