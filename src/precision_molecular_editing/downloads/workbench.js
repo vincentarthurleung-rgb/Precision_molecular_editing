@@ -287,3 +287,12 @@ $('#apply-update').onclick=safely(async()=>{
  }finally{$('#apply-update').disabled=false}
 });
 safely(loadSystemVersion)();
+function applyTheme(theme){
+ const next=theme==='dark'?'dark':'light';
+ document.documentElement.dataset.theme=next;
+ try{localStorage.setItem('pme_theme',next)}catch{}
+ const btn=$('#theme-toggle');
+ if(btn)btn.textContent=next==='dark'?'☀　浅色主题':'☾　深色主题';
+}
+applyTheme(document.documentElement.dataset.theme||'light');
+$('#theme-toggle')?.addEventListener('click',()=>applyTheme(document.documentElement.dataset.theme==='dark'?'light':'dark'));

@@ -12,7 +12,7 @@
 .decisions details{padding:12px;background:#f3f7f6;border-radius:10px;overflow-wrap:anywhere}
 @media(max-width:760px){.review-row,.decisions{grid-template-columns:1fr}}
 .comparison{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:14px;margin:18px 0}.comparison img{display:block;background:white;width:100%;height:230px;object-fit:contain;margin:8px 0}.comparison code{overflow-wrap:anywhere}.decisions{display:flex;flex-wrap:wrap;gap:10px}#conflict-list{display:grid;gap:16px;margin-top:16px}
-</style><link rel="stylesheet" href="/workbench.css"></head><body>
+</style><link rel="stylesheet" href="/workbench.css"><script>(function(){try{var t=localStorage.getItem('pme_theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');document.documentElement.dataset.theme=t==='dark'?'dark':'light'}catch(e){document.documentElement.dataset.theme='light'}})()</script></head><body>
 <aside>
  <div class="brand"><svg viewBox="0 0 40 40" width="38" height="38" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m19 5 12 7v14l-12 7-12-7V12zM19 5v12l12 9M19 17 7 26"/><g fill="#f0f5ed"><circle cx="19" cy="5" r="3.5"/><circle cx="7" cy="26" r="3.5"/><circle cx="31" cy="26" r="3.5"/></g></svg><div>分子编辑<small>PRECISION LAB</small></div></div>
  <div class="nav-label">研究流程</div>
@@ -23,7 +23,7 @@
  <div class="nav-label">工作空间</div>
  <button class="nav" data-view="library"><i>▤</i>文献库</button>
  <button class="nav" data-view="settings"><i>⚙</i>工作空间设置</button>
- <div class="sidebar-foot"><span class="dot"></span>本地工作空间<br><span id="model-sidebar">正在检查模型</span><br><span id="app-version" class="hint"></span></div>
+ <div class="sidebar-foot"><button id="theme-toggle" class="theme-btn" type="button" aria-label="切换深色或浅色主题">◐　切换主题</button><div class="foot-meta"><span class="dot"></span>本地工作空间<br><span id="model-sidebar">正在检查模型</span><br><span id="app-version" class="hint"></span></div></div>
 </aside>
 <main>
 <div class="top">
