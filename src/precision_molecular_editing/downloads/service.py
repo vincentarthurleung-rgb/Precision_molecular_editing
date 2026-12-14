@@ -17,7 +17,7 @@ from .store import Store, encode, now
 from . import triage as screening
 from .config import triage_profile
 from ..eligibility import gate
-from .discovery import DOI, doi, discover, metadata
+from .discovery import DOI, doi, discover, enrich_oa_links, metadata
 
 TERMINAL = {"complete", "needs_review", "partial", "unavailable"}
 
@@ -384,6 +384,24 @@ class Service:
                         data[key] = extra[key]
             data["metadata_links"] = data.get("metadata_links", []) + [{"url": l["URL"], "role": "paper", "binding": "crossref_link"}
                                       for l in message.get("link", []) if l.get("content-type") == "application/pdf"]
+        if data.get("doi") and not data.get("oa_enriched"):
+            oa_links, oa_urls, oa_meta = enrich_oa_links(data["doi"], net)
+            existing_links = {item.get("url") for item in data.get("metadata_links", []) if isinstance(item, dict)}
+            merged_links = list(data.get("metadata_links", []))
+            for item in oa_links:
+                if item["url"] not in existing_links:
+                    existing_links.add(item["url"])
+                    merged_links.append(item)
+            data["metadata_links"] = merged_links
+            if oa_urls:
+                data["urls"] = list(dict.fromkeys([*data.get("urls", []), *oa_urls]))
+            if screening_enabled:
+                for key in ("abstract", "venue", "types"):
+                    if key == "types" and oa_meta.get("types"):
+                        data["types"] = list(dict.fromkeys(data.get("types", []) + oa_meta["types"]))
+                    elif oa_meta.get(key) and not data.get(key):
+                        data[key] = oa_meta[key]
+            data["oa_enriched"] = True
         return data
 
     def _paper(self, jid, paper, cfg, net, browser, agent):
@@ -502,21 +520,30 @@ class Service:
                 if not data.get("doi"):
                     self.store.event(jid, "fallback_skipped", {"reason": "尚无可靠DOI，不向备用来源提交猜测标识"}, pid)
                     continue
-                url = cfg["fallback_url"].rstrip("/") + "/" + quote(data["doi"], safe="/")
-                self.store.event(jid, "fallback_attempt", {"url": url, "trigger": "公开来源未取得已核对正文"}, pid)
-                try:
-                    page, direct = self._page(url, net, browser)
-                    if direct:
-                        self._save(jid, pid, data, "paper", *direct, discovery=url, binding="fallback")
-                    else:
-                        for item in page.documents()[:5]:
-                            self._try(jid, pid, data, {**item, "role": "paper", "discovery_url": url, "binding": "fallback"}, net, browser, blocked)
-                            if self._has(pid, "paper"):
-                                break
-                except AccessBlocked as exc:
-                    blocked.append({"source": source, "url": exc.url, "reason": exc.reason})
-                except Exception as exc:
-                    self.store.event(jid, "fallback_failed", {"url": url, "reason": str(exc)[:400]}, pid)
+                mirrors = [u for u in dict.fromkeys([cfg.get("fallback_url", ""), *cfg.get("fallback_mirrors", [])]) if u]
+                for base_url in mirrors:
+                    if self._has(pid, "paper"):
+                        break
+                    self.checkpoint(jid)
+                    url = base_url.rstrip("/") + "/" + quote(data["doi"], safe="/")
+                    self.store.event(jid, "fallback_attempt", {"url": url, "trigger": "公开来源未取得已核对正文"}, pid)
+                    try:
+                        page, direct = self._page(url, net, browser)
+                        if direct:
+                            self._save(jid, pid, data, "paper", *direct, discovery=url, binding="fallback")
+                        else:
+                            docs = page.documents()
+                            if not docs:
+                                rendered = browser.snapshot(url)
+                                docs = rendered.documents()
+                            for item in docs[:5]:
+                                self._try(jid, pid, data, {**item, "role": "paper", "discovery_url": url, "binding": "fallback"}, net, browser, blocked)
+                                if self._has(pid, "paper"):
+                                    break
+                    except AccessBlocked as exc:
+                        blocked.append({"source": source, "url": exc.url, "reason": exc.reason})
+                    except Exception as exc:
+                        self.store.event(jid, "fallback_failed", {"url": url, "reason": str(exc)[:400]}, pid)
         data["blocked_steps"] = blocked
         data["paper_status"] = "verified" if self._has(pid, "paper") else "needs_review" if self._any(pid, "paper") else "not_found"
         data["si_status"] = "verified" if self._has(pid, "si") else "needs_review" if self._any(pid, "si") else "not_found_not_proven_absent"

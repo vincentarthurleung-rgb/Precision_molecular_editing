@@ -371,3 +371,46 @@ def test_title_and_author_conflicts_do_not_silently_pass(service):
 def test_si_detection_uses_path_and_link_text_not_hostname():
     page = Page('<a href="https://s100.copyright.com/AppDispatchServlet">Reprints and permissions</a><a href="https://cdn.example/MOESM1_ESM.pdf">Supplementary Information</a>', "https://p.example/article")
     assert len(page.documents()) == 1 and page.documents()[0]["role"] == "si"
+
+
+def test_default_source_order_and_oa_engines_bypass_scholar_and_fallback(cfg):
+    assert DEFAULTS["source_order"] == ["publisher", "scholar", "fallback"]
+    FakeNetwork.calls = []
+    FakeNetwork.responses = {
+        "https://api.openalex.org/works/https://doi.org/10.1234/example": json.dumps({
+            "doi": "https://doi.org/10.1234/example",
+            "best_oa_location": {"pdf_url": "https://oa.example/openalex-best.pdf"},
+            "locations": [{"pdf_url": "https://oa.example/openalex-alt.pdf"}],
+        }).encode(),
+        "https://api.unpaywall.org/v2/10.1234%2Fexample?email=open-access@precision-molecular-editing.local": json.dumps({
+            "doi": "10.1234/example",
+            "best_oa_location": {"url_for_pdf": "https://oa.example/unpaywall.pdf"},
+        }).encode(),
+        "https://oa.example/openalex-best.pdf": pdf("Example skeletal editing Smith doi:10.1234/example"),
+        "https://publisher.example/article": b'<meta name="citation_doi" content="10.1234/example"><p>Example skeletal editing Smith publisher article page with verified DOI information</p><a href="/si.pdf">Supporting Information</a>',
+        "https://publisher.example/si.pdf": pdf("Supplementary experimental procedures"),
+    }
+    svc = Service(cfg, network_factory=FakeNetwork, browser_factory=FakeBrowser)
+    result = svc.run(svc.create())
+    assert result["status"] == "complete"
+    assert "https://oa.example/openalex-best.pdf" in FakeNetwork.calls
+    assert not any("public.example/paper.pdf" in c or "sci-hub.st" in c for c in FakeNetwork.calls)
+
+
+def test_fallback_mirrors_failover_and_validation(cfg):
+    with pytest.raises(ValueError):
+        validate({"fallback_mirrors": ["https://user:pass@sci-hub.ru"]})
+    cfg["fallback_mirrors"] = ["https://sci-hub.ru"]
+    FakeNetwork.calls = []
+    FakeNetwork.responses = {
+        "https://public.example/paper.pdf": ValueError("404"),
+        "https://publisher.example/article": b'<meta name="citation_doi" content="10.1234/example"><p>Example skeletal editing Smith publisher article page with verified DOI information</p><a href="/si.pdf">Supporting Information</a>',
+        "https://publisher.example/si.pdf": pdf("Supplementary experimental procedures"),
+        "https://sci-hub.st/10.1234/example": ValueError("503"),
+        "https://sci-hub.ru/10.1234/example": b'<iframe src="https://mirror.example/real.pdf"></iframe>',
+        "https://mirror.example/real.pdf": pdf("Example skeletal editing Smith doi:10.1234/example"),
+    }
+    svc = Service(cfg, network_factory=FakeNetwork, browser_factory=FakeBrowser)
+    result = svc.run(svc.create())
+    assert result["status"] == "complete"
+    assert FakeNetwork.calls.index("https://sci-hub.st/10.1234/example") < FakeNetwork.calls.index("https://sci-hub.ru/10.1234/example")

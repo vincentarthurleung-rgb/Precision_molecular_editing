@@ -11,8 +11,8 @@ DEFAULTS = {
     "root": "outputs/downloads", "env_file": ".env", "mode": "papers", "inputs": [],
     "topic": "", "max_papers": 5, "max_results": 20, "max_calls": 10,
     "max_total_tokens": 30000, "model": "deepseek-flash", "max_output_tokens": 1200,
-    "source_order": ["scholar", "publisher", "fallback"],
-    "fallback_url": "https://sci-hub.st", "fallback_enabled": True,
+    "source_order": ["publisher", "scholar", "fallback"],
+    "fallback_url": "https://sci-hub.st", "fallback_mirrors": [], "fallback_enabled": True,
     "proxy": "", "timeout_seconds": 25, "max_file_mb": 100,
     "max_browser_steps": 12, "request_interval_seconds": 3, "http_retries": 1,
     "browser_headless": True, "port": 8765,
@@ -84,6 +84,21 @@ def validate(data):
             raise ValueError(f"无效的 {key}")
         if cfg[key] and urlsplit(cfg[key]).username:
             raise ValueError(f"{key} 不接受内嵌凭据，请使用本地环境代理")
+    if not isinstance(cfg.get("fallback_mirrors"), list) or len(cfg["fallback_mirrors"]) > 10:
+        raise ValueError("fallback_mirrors 必须为最多10个地址的数组")
+    cleaned_mirrors = []
+    for mirror in cfg["fallback_mirrors"]:
+        if not isinstance(mirror, str) or not mirror.strip():
+            raise ValueError("fallback_mirrors 包含无效地址")
+        u = mirror.strip()
+        parsed = urlsplit(u)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError(f"无效的备用镜像地址: {u}")
+        if parsed.username or parsed.password:
+            raise ValueError("备用镜像地址不接受内嵌凭据")
+        if u not in cleaned_mirrors:
+            cleaned_mirrors.append(u)
+    cfg["fallback_mirrors"] = cleaned_mirrors
     if not isinstance(cfg["request_interval_seconds"], (int, float)) or not 0 <= cfg["request_interval_seconds"] <= 60:
         raise ValueError("request_interval_seconds 必须在 0..60 范围内")
     for key in ("root", "env_file"):

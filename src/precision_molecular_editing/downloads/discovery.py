@@ -24,6 +24,17 @@ def first(value):
     return (value[0] if value else "") if isinstance(value, list) else value or ""
 
 
+def _dedup_urls(urls):
+    seen, out = set(), []
+    for u in urls:
+        if isinstance(u, str) and u.strip().startswith(("http://", "https://")):
+            clean = u.strip()
+            if clean not in seen:
+                seen.add(clean)
+                out.append(clean)
+    return out
+
+
 def metadata(source, row):
     title = first(row.get("title"))
     abstract = row.get("abstract") or row.get("abstractText")
@@ -32,28 +43,125 @@ def metadata(source, row):
         abstract = " ".join(w for _, w in sorted(words))
     if abstract:
         abstract = BeautifulSoup(abstract, "html.parser").get_text(" ", strip=True)
-    identifier = doi(row.get("doi") or row.get("DOI") or "")
+    ext_ids = row.get("externalIds") or {}
+    identifier = doi(row.get("doi") or row.get("DOI") or ext_ids.get("DOI") or "")
     location = row.get("primary_location") or {}
-    pmcid = row.get("pmcid")
-    types = (row.get("pubTypeList") or {}).get("pubType") or row.get("type") or []
-    links = [l["URL"] for l in row.get("link", []) if l.get("URL") and l.get("content-type") == "application/pdf"]
-    pdf = location.get("pdf_url")
-    if pdf:
-        links.append(pdf)
+    best_oa = row.get("best_oa_location") or {}
+    oa_info = row.get("open_access") or {}
+    pmcid = row.get("pmcid") or ext_ids.get("PMCID")
+    types = (row.get("pubTypeList") or {}).get("pubType") or row.get("publicationTypes") or row.get("type") or []
+    raw_links = [l["URL"] for l in row.get("link", []) if isinstance(l, dict) and l.get("URL") and l.get("content-type") == "application/pdf"]
+    for candidate in (
+        best_oa.get("pdf_url"),
+        best_oa.get("url_for_pdf"),
+        location.get("pdf_url"),
+        oa_info.get("oa_url"),
+        (row.get("openAccessPdf") or {}).get("url"),
+    ):
+        if candidate:
+            raw_links.append(candidate)
+    for loc in row.get("locations") or row.get("oa_locations") or []:
+        if isinstance(loc, dict):
+            for key in ("pdf_url", "url_for_pdf"):
+                if loc.get(key):
+                    raw_links.append(loc[key])
     if pmcid:
-        links.append(f"https://europepmc.org/articles/{pmcid}?pdf=render")
+        raw_links.append(f"https://europepmc.org/articles/{pmcid}?pdf=render")
+    links = _dedup_urls(raw_links)
     url = (row.get("URL") or row.get("url") or location.get("landing_page_url")
+           or best_oa.get("landing_page_url") or best_oa.get("url_for_landing_page")
            or (f"https://europepmc.org/articles/{pmcid}" if pmcid else None)
            or (f"https://doi.org/{identifier}" if identifier else None))
+    extra_urls = _dedup_urls([
+        url,
+        location.get("landing_page_url"),
+        best_oa.get("landing_page_url"),
+        best_oa.get("url_for_landing_page"),
+    ])
+    authors = row.get("author") or row.get("authors") or []
     return {"doi": identifier, "title": title, "abstract": abstract or None,
             "types": types if isinstance(types, list) else [types],
-            "venue": first(row.get("container-title")) or row.get("journalTitle")
+            "venue": first(row.get("container-title")) or row.get("journalTitle") or row.get("venue")
                      or (location.get("source") or {}).get("display_name"),
-            "year": row.get("publication_year") or row.get("pubYear"),
-            "authors": row.get("author") or [], "pmcid": pmcid,
-            "primary_location": location, "open_access": row.get("open_access"),
-            "url": url, "urls": [url] if url else [], "discovery_sources": [source],
-            "metadata_links": [{"url": link, "binding": source + "_link", "role": "paper"} for link in links]}
+            "year": row.get("publication_year") or row.get("pubYear") or row.get("year"),
+            "authors": authors, "pmcid": pmcid,
+            "primary_location": location, "open_access": oa_info or None,
+            "url": url, "urls": extra_urls, "discovery_sources": [source],
+            "metadata_links": [{"url": link, "binding": source + "_oa_link", "role": "paper"} for link in links]}
+
+
+def enrich_oa_links(identifier, net, *, email="open-access@precision-molecular-editing.local"):
+    """Query popular OA engines by DOI to collect legal OA PDF links without failing on errors."""
+    if not identifier:
+        return [], [], {}
+    links, urls, extra_meta = [], [], {}
+    seen_links = set()
+
+    def add_link(u, binding):
+        if isinstance(u, str) and u.strip().startswith(("http://", "https://")):
+            clean = u.strip()
+            if clean not in seen_links:
+                seen_links.add(clean)
+                links.append({"url": clean, "role": "paper", "binding": binding})
+
+    # 1. OpenAlex (best_oa_location + primary_location + locations)
+    try:
+        raw, _, _ = net.get("https://api.openalex.org/works/https://doi.org/" + quote(identifier, safe="/"))
+        work = json.loads(raw)
+        if isinstance(work, dict) and (doi(work.get("doi") or "") == identifier):
+            parsed = metadata("openalex", work)
+            for item in parsed["metadata_links"]:
+                add_link(item["url"], item["binding"])
+            urls.extend(parsed["urls"])
+            for k in ("abstract", "venue", "types"):
+                if parsed.get(k) and not extra_meta.get(k):
+                    extra_meta[k] = parsed[k]
+    except Exception:
+        pass
+
+    # 2. Unpaywall (legal OA PDF aggregator)
+    try:
+        raw, _, _ = net.get(f"https://api.unpaywall.org/v2/{quote(identifier, safe='')}?email={quote(email, safe='@.')}")
+        upw = json.loads(raw)
+        if isinstance(upw, dict) and (doi(upw.get("doi") or "") == identifier):
+            parsed = metadata("unpaywall", upw)
+            for item in parsed["metadata_links"]:
+                add_link(item["url"], item["binding"])
+            urls.extend(parsed["urls"])
+    except Exception:
+        pass
+
+    # 3. EuropePMC (PMC full-text PDF render)
+    try:
+        raw, _, _ = net.get(
+            f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI:%22{quote(identifier, safe='')}%22&format=json&resultType=core&pageSize=1"
+        )
+        epmc = json.loads(raw)
+        results = (epmc.get("resultList") or {}).get("result") or []
+        if results and isinstance(results[0], dict) and doi(results[0].get("doi") or "") == identifier:
+            parsed = metadata("europepmc", results[0])
+            for item in parsed["metadata_links"]:
+                add_link(item["url"], item["binding"])
+            urls.extend(parsed["urls"])
+    except Exception:
+        pass
+
+    # 4. Semantic Scholar (openAccessPdf)
+    try:
+        raw, _, _ = net.get(
+            f"https://api.semanticscholar.org/graph/v1/paper/DOI:{quote(identifier, safe='/')}?fields=openAccessPdf,url,externalIds"
+        )
+        s2 = json.loads(raw)
+        if isinstance(s2, dict) and (doi((s2.get("externalIds") or {}).get("DOI") or "") in (identifier, None)):
+            oa_pdf = (s2.get("openAccessPdf") or {}).get("url")
+            if oa_pdf:
+                add_link(oa_pdf, "semanticscholar_oa_link")
+            if s2.get("url"):
+                urls.append(s2["url"])
+    except Exception:
+        pass
+
+    return links, _dedup_urls(urls), extra_meta
 
 
 def merge(rows):
@@ -106,6 +214,8 @@ def discover(query, limit, net, browser, event, checkpoint):
         ("crossref", f"https://api.crossref.org/works?query.bibliographic={q}&filter=type:journal-article&rows={limit}", lambda d: d["message"]["items"]),
         ("europepmc", f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={q}&format=json&resultType=core&pageSize={limit}",
          lambda d: d["resultList"]["result"]),
+        ("semanticscholar", f"https://api.semanticscholar.org/graph/v1/paper/search?query={q}&limit={limit}&fields=title,abstract,year,venue,authors,externalIds,openAccessPdf,url,publicationTypes",
+         lambda d: d.get("data") or []),
     ]
     groups = []
     for source, url, extract in endpoints:

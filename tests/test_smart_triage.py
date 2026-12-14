@@ -76,6 +76,8 @@ def setup(tmp_path, monkeypatch):
                 payload = {"message": {"items": [{"title": [TITLE], "DOI": "10.1234/EXAMPLE", "abstract": "C-N reaction"}]}}
             elif "europepmc" in url:
                 payload = {"resultList": {"result": [{"title": "Overview of chemistry", "doi": "10.1234/review"}]}}
+            elif "semanticscholar" in url:
+                payload = {"data": []}
             else:
                 return super().get(url)
             return json.dumps(payload).encode(), url, {}

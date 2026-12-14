@@ -4,6 +4,8 @@
   "inputs": [],
   "agent_enabled": false,
   "allow_fake_ip_dns": false,
+  "source_order": ["publisher", "scholar", "fallback"],
   "fallback_enabled": true,
-  "fallback_url": "https://sci-hub.st"
+  "fallback_url": "https://sci-hub.st",
+  "fallback_mirrors": []
 }
