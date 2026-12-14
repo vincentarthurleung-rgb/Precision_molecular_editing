@@ -17,7 +17,7 @@ from .store import Store, encode, now
 from . import triage as screening
 from .config import triage_profile
 from ..eligibility import gate
-from .discovery import DOI, doi, discover, enrich_oa_links, metadata
+from .discovery import DOI, OA_ENRICH_SOURCES, doi, discover, enrich_oa_links, metadata
 
 TERMINAL = {"complete", "needs_review", "partial", "unavailable"}
 
@@ -385,23 +385,28 @@ class Service:
             data["metadata_links"] = data.get("metadata_links", []) + [{"url": l["URL"], "role": "paper", "binding": "crossref_link"}
                                       for l in message.get("link", []) if l.get("content-type") == "application/pdf"]
         if data.get("doi") and not data.get("oa_enriched"):
-            oa_links, oa_urls, oa_meta = enrich_oa_links(data["doi"], net)
-            existing_links = {item.get("url") for item in data.get("metadata_links", []) if isinstance(item, dict)}
-            merged_links = list(data.get("metadata_links", []))
-            for item in oa_links:
-                if item["url"] not in existing_links:
-                    existing_links.add(item["url"])
-                    merged_links.append(item)
-            data["metadata_links"] = merged_links
-            if oa_urls:
-                data["urls"] = list(dict.fromkeys([*data.get("urls", []), *oa_urls]))
-            if screening_enabled:
-                for key in ("abstract", "venue", "types"):
-                    if key == "types" and oa_meta.get("types"):
-                        data["types"] = list(dict.fromkeys(data.get("types", []) + oa_meta["types"]))
-                    elif oa_meta.get(key) and not data.get(key):
-                        data[key] = oa_meta[key]
-            data["oa_enriched"] = True
+            oa_sources = dict(data.get("oa_sources") or {})
+            pending_sources = [s for s in OA_ENRICH_SOURCES if oa_sources.get(s) not in ("ok", "no_oa")]
+            if pending_sources:
+                oa_links, oa_urls, oa_meta, statuses = enrich_oa_links(data["doi"], net, sources=pending_sources)
+                oa_sources.update(statuses)
+                existing_links = {item.get("url") for item in data.get("metadata_links", []) if isinstance(item, dict)}
+                merged_links = list(data.get("metadata_links", []))
+                for item in oa_links:
+                    if item["url"] not in existing_links:
+                        existing_links.add(item["url"])
+                        merged_links.append(item)
+                data["metadata_links"] = merged_links
+                if oa_urls:
+                    data["urls"] = list(dict.fromkeys([*data.get("urls", []), *oa_urls]))
+                if screening_enabled:
+                    for key in ("abstract", "venue", "types"):
+                        if key == "types" and oa_meta.get("types"):
+                            data["types"] = list(dict.fromkeys(data.get("types", []) + oa_meta["types"]))
+                        elif oa_meta.get(key) and not data.get(key):
+                            data[key] = oa_meta[key]
+            data["oa_sources"] = oa_sources
+            data["oa_enriched"] = all(oa_sources.get(s) in ("ok", "no_oa") for s in OA_ENRICH_SOURCES)
         return data
 
     def _paper(self, jid, paper, cfg, net, browser, agent):

@@ -193,7 +193,13 @@ class V2WorkbenchService:
         if status == "running" and root.parent.name not in self.active:
             try:
                 with pipeline.locked(root, blocking=False):
-                    meta.update(status="failed", error="任务中断，请检查账本后重新启动")
+                    fresh = read(root/"workbench.json")
+                    if fresh:
+                        meta = fresh
+                        status = meta.get("status", "not_started")
+                    if status == "running" and root.parent.name not in self.active:
+                        meta.update(status="failed", error="任务中断，请检查账本后重新启动")
+                        status = "failed"
             except BlockingIOError:
                 pass
         if status not in ("failed", "running"):

@@ -90,11 +90,17 @@ def metadata(source, row):
             "metadata_links": [{"url": link, "binding": source + "_oa_link", "role": "paper"} for link in links]}
 
 
-def enrich_oa_links(identifier, net, *, email="open-access@precision-molecular-editing.local"):
-    """Query popular OA engines by DOI to collect legal OA PDF links without failing on errors."""
+OA_ENRICH_SOURCES = ("openalex", "unpaywall", "europepmc", "semanticscholar")
+
+
+def enrich_oa_links(identifier, net, *, sources=None, email="open-access@precision-molecular-editing.local"):
+    """Query popular OA engines by DOI, returning (links, urls, extra_meta, statuses)."""
+    from .net import AccessBlocked
+
     if not identifier:
-        return [], [], {}
-    links, urls, extra_meta = [], [], {}
+        return [], [], {}, {}
+    target_sources = tuple(s for s in (sources or OA_ENRICH_SOURCES) if s in OA_ENRICH_SOURCES)
+    links, urls, extra_meta, statuses = [], [], {}, {}
     seen_links = set()
 
     def add_link(u, binding):
@@ -103,65 +109,83 @@ def enrich_oa_links(identifier, net, *, email="open-access@precision-molecular-e
             if clean not in seen_links:
                 seen_links.add(clean)
                 links.append({"url": clean, "role": "paper", "binding": binding})
+                return True
+        return False
 
-    # 1. OpenAlex (best_oa_location + primary_location + locations)
-    try:
-        raw, _, _ = net.get("https://api.openalex.org/works/https://doi.org/" + quote(identifier, safe="/"))
-        work = json.loads(raw)
-        if isinstance(work, dict) and (doi(work.get("doi") or "") == identifier):
-            parsed = metadata("openalex", work)
-            for item in parsed["metadata_links"]:
-                add_link(item["url"], item["binding"])
-            urls.extend(parsed["urls"])
-            for k in ("abstract", "venue", "types"):
-                if parsed.get(k) and not extra_meta.get(k):
-                    extra_meta[k] = parsed[k]
-    except Exception:
-        pass
+    if "openalex" in target_sources:
+        try:
+            raw, _, _ = net.get("https://api.openalex.org/works/https://doi.org/" + quote(identifier, safe="/"))
+            work = json.loads(raw)
+            if isinstance(work, dict) and (doi(work.get("doi") or "") == identifier):
+                parsed = metadata("openalex", work)
+                added = sum(add_link(item["url"], item["binding"]) for item in parsed["metadata_links"])
+                urls.extend(parsed["urls"])
+                for k in ("abstract", "venue", "types"):
+                    if parsed.get(k) and not extra_meta.get(k):
+                        extra_meta[k] = parsed[k]
+                statuses["openalex"] = "ok" if added else "no_oa"
+            else:
+                statuses["openalex"] = "no_oa"
+        except AccessBlocked:
+            statuses["openalex"] = "blocked"
+        except Exception:
+            statuses["openalex"] = "failed"
 
-    # 2. Unpaywall (legal OA PDF aggregator)
-    try:
-        raw, _, _ = net.get(f"https://api.unpaywall.org/v2/{quote(identifier, safe='')}?email={quote(email, safe='@.')}")
-        upw = json.loads(raw)
-        if isinstance(upw, dict) and (doi(upw.get("doi") or "") == identifier):
-            parsed = metadata("unpaywall", upw)
-            for item in parsed["metadata_links"]:
-                add_link(item["url"], item["binding"])
-            urls.extend(parsed["urls"])
-    except Exception:
-        pass
+    if "unpaywall" in target_sources:
+        try:
+            raw, _, _ = net.get(f"https://api.unpaywall.org/v2/{quote(identifier, safe='')}?email={quote(email, safe='@.')}")
+            upw = json.loads(raw)
+            if isinstance(upw, dict) and (doi(upw.get("doi") or "") == identifier):
+                parsed = metadata("unpaywall", upw)
+                added = sum(add_link(item["url"], item["binding"]) for item in parsed["metadata_links"])
+                urls.extend(parsed["urls"])
+                statuses["unpaywall"] = "ok" if added else "no_oa"
+            else:
+                statuses["unpaywall"] = "no_oa"
+        except AccessBlocked:
+            statuses["unpaywall"] = "blocked"
+        except Exception:
+            statuses["unpaywall"] = "failed"
 
-    # 3. EuropePMC (PMC full-text PDF render)
-    try:
-        raw, _, _ = net.get(
-            f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI:%22{quote(identifier, safe='')}%22&format=json&resultType=core&pageSize=1"
-        )
-        epmc = json.loads(raw)
-        results = (epmc.get("resultList") or {}).get("result") or []
-        if results and isinstance(results[0], dict) and doi(results[0].get("doi") or "") == identifier:
-            parsed = metadata("europepmc", results[0])
-            for item in parsed["metadata_links"]:
-                add_link(item["url"], item["binding"])
-            urls.extend(parsed["urls"])
-    except Exception:
-        pass
+    if "europepmc" in target_sources:
+        try:
+            raw, _, _ = net.get(
+                f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI:%22{quote(identifier, safe='')}%22&format=json&resultType=core&pageSize=1"
+            )
+            epmc = json.loads(raw)
+            results = (epmc.get("resultList") or {}).get("result") or []
+            if results and isinstance(results[0], dict) and doi(results[0].get("doi") or "") == identifier:
+                parsed = metadata("europepmc", results[0])
+                added = sum(add_link(item["url"], item["binding"]) for item in parsed["metadata_links"])
+                urls.extend(parsed["urls"])
+                statuses["europepmc"] = "ok" if added else "no_oa"
+            else:
+                statuses["europepmc"] = "no_oa"
+        except AccessBlocked:
+            statuses["europepmc"] = "blocked"
+        except Exception:
+            statuses["europepmc"] = "failed"
 
-    # 4. Semantic Scholar (openAccessPdf)
-    try:
-        raw, _, _ = net.get(
-            f"https://api.semanticscholar.org/graph/v1/paper/DOI:{quote(identifier, safe='/')}?fields=openAccessPdf,url,externalIds"
-        )
-        s2 = json.loads(raw)
-        if isinstance(s2, dict) and (doi((s2.get("externalIds") or {}).get("DOI") or "") in (identifier, None)):
-            oa_pdf = (s2.get("openAccessPdf") or {}).get("url")
-            if oa_pdf:
-                add_link(oa_pdf, "semanticscholar_oa_link")
-            if s2.get("url"):
-                urls.append(s2["url"])
-    except Exception:
-        pass
+    if "semanticscholar" in target_sources:
+        try:
+            raw, _, _ = net.get(
+                f"https://api.semanticscholar.org/graph/v1/paper/DOI:{quote(identifier, safe='/')}?fields=openAccessPdf,url,externalIds"
+            )
+            s2 = json.loads(raw)
+            if isinstance(s2, dict) and (doi((s2.get("externalIds") or {}).get("DOI") or "") in (identifier, None)):
+                oa_pdf = (s2.get("openAccessPdf") or {}).get("url")
+                added = int(add_link(oa_pdf, "semanticscholar_oa_link")) if oa_pdf else 0
+                if s2.get("url"):
+                    urls.append(s2["url"])
+                statuses["semanticscholar"] = "ok" if added else "no_oa"
+            else:
+                statuses["semanticscholar"] = "no_oa"
+        except AccessBlocked:
+            statuses["semanticscholar"] = "blocked"
+        except Exception:
+            statuses["semanticscholar"] = "failed"
 
-    return links, _dedup_urls(urls), extra_meta
+    return links, _dedup_urls(urls), extra_meta, statuses
 
 
 def merge(rows):

@@ -127,10 +127,13 @@ def current_version(root: Path | None = None) -> dict:
 
 def ensure_no_running_jobs(service=None, workbench=None) -> None:
     if service is not None:
-        running = service.store.query("SELECT id FROM jobs WHERE status='running'")
+        running = service.store.query("SELECT id FROM jobs WHERE status IN ('running', 'queued')")
         if running:
-            raise UpdateBlockedError("当前有正在运行的下载或筛选任务，请先暂停或等待完成后再更新")
+            raise UpdateBlockedError("当前有正在运行或排队中的下载/筛选任务，请先暂停或等待完成后再更新")
     if workbench is not None:
+        active = list(getattr(workbench, "active", ()))
+        if active:
+            raise UpdateBlockedError(f"当前有正在运行或排队中的 V2 提取任务 ({active[0]})，请等待完成后再更新")
         for jid, future in list(getattr(workbench, "futures", {}).items()):
             if not future.done():
                 raise UpdateBlockedError(f"当前有正在运行的 V2 提取任务 ({jid})，请等待完成后再更新")
@@ -138,8 +141,17 @@ def ensure_no_running_jobs(service=None, workbench=None) -> None:
 
 def _default_http_get(url: str, timeout: float = 20.0) -> bytes:
     import httpx
-    with httpx.Client(timeout=timeout, follow_redirects=True, headers={"User-Agent": "PrecisionMolecularEditing/0.1"}) as client:
+    headers = {"User-Agent": "PrecisionMolecularEditing/0.1"}
+    token = os.environ.get("PME_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token.strip()}"
+    with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as client:
         resp = client.get(url)
+        if resp.status_code in (401, 403, 404) and "github.com" in url:
+            raise ValueError(
+                f"GitHub ZIP 更新请求返回 HTTP {resp.status_code}：私有仓库不支持匿名 ZIP 在线更新，"
+                "请改用 git clone（SSH/授权）方式安装，或在 .env 中配置 PME_GITHUB_TOKEN"
+            )
         resp.raise_for_status()
         return resp.content
 

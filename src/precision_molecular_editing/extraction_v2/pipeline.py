@@ -11,7 +11,7 @@ from .._vendor.io import atomic_write_json, atomic_write_jsonl
 from ..chemistry_ml.annotate import annotate, outcome
 from ..chemistry_ml.cross_verify import cross_verify
 from ..chemistry_ml.ocsr import backend
-from ..export_editpredict import export, invalidate
+from ..export_editpredict import export, invalidate, normalize_allowed_classes
 from .runner import ModelRunner
 from ..sources import digest, normalize
 from ..upstream import ChemIR
@@ -239,15 +239,29 @@ def resolve(root, conflict_id, action, smiles=None, note="", mapper=None):
                 state["audit"].append({"time": now(), "conflict_id": conflict_id, "reaction_id": job["reaction_id"],
                                        "action": action, "note": note, "before": check, "after": graph["check"]})
                 result = compile_state(state, root, mapper or backend(state["ml"]))
+                exports_by_tier = state.get("exports_by_tier") or {}
                 for tier in ("cross-verified", "human-reviewed"):
                     if (root/tier).exists():
-                        export(root, state["export"], papers, tier)
+                        tier_cfg = exports_by_tier.get(tier)
+                        if tier_cfg is None:
+                            tier_cfg = dict(state.get("export") or {})
+                            summary_path = root/tier/"summary.json"
+                            if summary_path.is_file():
+                                try:
+                                    prev_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+                                    if "allowed_primary_classes" in prev_summary:
+                                        tier_cfg["allowed_primary_classes"] = prev_summary["allowed_primary_classes"]
+                                except (OSError, ValueError):
+                                    pass
+                        export(root, tier_cfg, papers, tier)
                 return result
         raise ValueError("该分歧不存在或已经处理")
 
 
 def export_settings(cfg):
     settings = {k: cfg[k] for k in ("parquet", "drug_edit_kg") if k in cfg}
+    if "allowed_primary_classes" in cfg:
+        settings["allowed_primary_classes"] = normalize_allowed_classes(cfg["allowed_primary_classes"])
     if cfg.get("reviewed_records"):
         settings["reviewed_records"] = str(Path(cfg["reviewed_records"]).resolve())
     return settings
@@ -271,7 +285,9 @@ def run(cfg, command, tier="cross-verified", *, model=None, ocr=None, mapper=Non
                        for name in ("chemir.jsonl", "annotations.jsonl")):
                     raise ValueError("导出输入已变化，请重新编译")
                 result = export(root, cfg, papers, tier)
-                state["export"] = export_settings(cfg)
+                saved_export = export_settings(cfg)
+                state["export"] = saved_export
+                state.setdefault("exports_by_tier", {})[tier] = saved_export
                 atomic_write_json(root/"state.json", state)
                 return result
             return compile_state(state, root, mapper or engine)

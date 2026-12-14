@@ -303,3 +303,26 @@ def test_primary_class_hard_filter_blocks_oxidation_impurities():
     assert admission({**base, "primary_class": "oxidation"}, "cross-verified", allowed_primary_classes=None) is None
     with pytest.raises(ValueError):
         normalize_allowed_classes(["not_a_real_class"])
+
+
+def test_resolve_conflict_preserves_per_tier_primary_class_filter(tmp_path, monkeypatch):
+    cfg, root, fact = fixture(tmp_path, monkeypatch)
+    engine = Engine(conflict=True)
+    pipeline.run(cfg, "v2-run", model=Model(fact), ocr=engine, mapper=engine)
+
+    # First export cross-verified with skeletal_editing filter -> 0 oxidation records exported.
+    first = pipeline.run({**cfg, "allowed_primary_classes": ["skeletal_editing"]}, "v2-export-dataset", tier="cross-verified", mapper=engine)
+    assert first["samples"] == 0
+    assert first["allowed_primary_classes"] == ["skeletal_editing"]
+
+    # Export human-reviewed with no filter -> must NOT clobber cross-verified's filter!
+    pipeline.run({**cfg, "allowed_primary_classes": None}, "v2-export-dataset", tier="human-reviewed", mapper=engine)
+
+    # Resolve the conflict by accepting vision ("CCO", yielding CCO >> CC=O oxidation).
+    conflict = json.loads((root / "structure_conflicts.jsonl").read_text().splitlines()[0])
+    pipeline.resolve(root, conflict["conflict_id"], "vision", mapper=engine)
+
+    # Auto re-export of cross-verified MUST still keep allowed_primary_classes=["skeletal_editing"] and export 0!
+    after = json.loads((root / "cross-verified" / "summary.json").read_text())
+    assert after["allowed_primary_classes"] == ["skeletal_editing"]
+    assert after["samples"] == 0

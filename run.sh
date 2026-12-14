@@ -5,6 +5,17 @@ PYTHON_BIN="${PME_PYTHON:-$PROJECT_ROOT/work/venv/bin/python}"
 export PYTHONPATH="$PROJECT_ROOT/src"
 export PME_PROJECT_ROOT="$PROJECT_ROOT"
 export PYTHONNOUSERSITE=1
+case "${1:-}" in
+  doctor|install-desktop|uninstall-desktop|desktop)
+    CONFIG_PATH="$PROJECT_ROOT/configs/downloads.json"
+    if [ ! -f "$CONFIG_PATH" ]; then
+      CONFIG_PATH="$PROJECT_ROOT/configs/downloads.template.json"
+    fi
+    COMMAND="$1"
+    export PYTHONSAFEPATH=1
+    exec "$PYTHON_BIN" -m precision_molecular_editing --config "$CONFIG_PATH" "$COMMAND" "${@:2}"
+    ;;
+esac
 CONFIG_PATH=${1:-$PROJECT_ROOT/configs/tempo_halogenation_2021.json}
 case "$CONFIG_PATH" in
   outputs/batch.json|*/outputs/batch.json) CONFIG_PATH="$PROJECT_ROOT/configs/batch.json" ;;

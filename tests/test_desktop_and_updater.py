@@ -192,6 +192,18 @@ def test_system_endpoints_and_running_job_block(tmp_path, monkeypatch):
     blocked_restart = client.post("/api/system/restart")
     assert blocked_restart.status_code == 409
 
+    # Queued download job must also block update & restart.
+    app.state.service.store.update_job(jid, "queued")
+    assert client.post("/api/system/update").status_code == 409
+    assert client.post("/api/system/restart").status_code == 409
+
+    # Active V2 extraction job in workbench.active must block update & restart with 409.
+    app.state.service.store.update_job(jid, "complete")
+    app.state.workbench.active.add("v2-job-1")
+    assert client.post("/api/system/update").status_code == 409
+    assert client.post("/api/system/restart").status_code == 409
+    app.state.workbench.active.discard("v2-job-1")
+
     # Once job finishes, restart writes marker (mock Timer so no delayed SIGTERM fires).
     app.state.service.store.update_job(jid, "complete")
     timers = []

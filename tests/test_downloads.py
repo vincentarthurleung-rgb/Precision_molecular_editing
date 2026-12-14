@@ -414,3 +414,47 @@ def test_fallback_mirrors_failover_and_validation(cfg):
     result = svc.run(svc.create())
     assert result["status"] == "complete"
     assert FakeNetwork.calls.index("https://sci-hub.st/10.1234/example") < FakeNetwork.calls.index("https://sci-hub.ru/10.1234/example")
+
+
+def test_oa_enrich_failure_tracks_status_and_retries_only_failed_sources(service):
+    calls = []
+    block_openalex = True
+
+    class FlakyOA:
+        def get(self, url):
+            calls.append(url)
+            if "api.openalex.org" in url:
+                if block_openalex:
+                    raise AccessBlocked("rate_limited", url)
+                return json.dumps({
+                    "doi": "https://doi.org/10.1234/example",
+                    "best_oa_location": {"pdf_url": "https://oa.example/recovered.pdf"},
+                }).encode(), url, {}
+            if "api.unpaywall.org" in url:
+                return json.dumps({"doi": "10.1234/example"}).encode(), url, {}
+            if "europepmc" in url:
+                return json.dumps({"resultList": {"result": []}}).encode(), url, {}
+            if "semanticscholar" in url:
+                raise ValueError("timeout")
+            raise ValueError("unexpected")
+
+    first = service.resolve({"doi": "10.1234/example", "metadata_resolved": True}, FlakyOA())
+    assert first["oa_enriched"] is False
+    assert first["oa_sources"] == {
+        "openalex": "blocked",
+        "unpaywall": "no_oa",
+        "europepmc": "no_oa",
+        "semanticscholar": "failed",
+    }
+    assert len(calls) == 4
+
+    # Retry: should ONLY re-query openalex and semanticscholar, NOT unpaywall or europepmc.
+    calls.clear()
+    block_openalex = False
+    second = service.resolve(first, FlakyOA())
+    assert len(calls) == 2
+    assert any("api.openalex.org" in u for u in calls)
+    assert any("semanticscholar" in u for u in calls)
+    assert second["oa_sources"]["openalex"] == "ok"
+    assert any(l["url"] == "https://oa.example/recovered.pdf" for l in second["metadata_links"])
+    assert second["oa_enriched"] is False  # semanticscholar still failed
