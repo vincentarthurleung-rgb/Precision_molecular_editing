@@ -46,6 +46,18 @@ def wait_for_health(port: int, proc: subprocess.Popen | None = None, timeout: fl
 
 
 def find_chromium(project_root: Path | None = None) -> str | None:
+    override = os.environ.get("PME_DESKTOP_BROWSER", "").strip()
+    if override:
+        override_path = Path(override)
+        if override_path.is_file() and os.access(override_path, os.X_OK):
+            return str(override_path)
+        found_override = shutil.which(override)
+        if found_override:
+            return found_override
+    for binary in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser"):
+        found = shutil.which(binary)
+        if found:
+            return found
     root = Path(project_root or PROJECT).resolve()
     browsers = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH", root / "work/download_browser"))
     if browsers.is_dir():
@@ -54,10 +66,6 @@ def find_chromium(project_root: Path | None = None) -> str | None:
             for match in matches:
                 if match.is_file() and os.access(match, os.X_OK) and "headless" not in match.name:
                     return str(match)
-    for binary in ("google-chrome", "chromium", "chromium-browser"):
-        found = shutil.which(binary)
-        if found:
-            return found
     return None
 
 

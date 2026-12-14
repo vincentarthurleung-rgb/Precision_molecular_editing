@@ -59,7 +59,17 @@ def test_desktop_manages_server_lifecycle_and_chromium(tmp_path, monkeypatch):
     chrome = tmp_path / "work/download_browser/chromium-123/chrome-linux/chrome"
     chrome.write_text("#!/bin/sh\n", encoding="utf-8")
     chrome.chmod(0o755)
+    # System stable browser takes precedence over bundled Playwright test Chromium.
+    monkeypatch.delenv("PME_DESKTOP_BROWSER", raising=False)
+    monkeypatch.setattr(desktop.shutil, "which", lambda name: "/usr/bin/google-chrome-stable" if name == "google-chrome-stable" else None)
+    assert desktop.find_chromium(tmp_path) == "/usr/bin/google-chrome-stable"
+    # Fallback to Playwright Chromium when no system browser is installed.
+    monkeypatch.setattr(desktop.shutil, "which", lambda name: None)
     assert desktop.find_chromium(tmp_path) == str(chrome)
+    # Explicit override via PME_DESKTOP_BROWSER takes top priority.
+    monkeypatch.setenv("PME_DESKTOP_BROWSER", str(chrome))
+    assert desktop.find_chromium(tmp_path) == str(chrome)
+    monkeypatch.delenv("PME_DESKTOP_BROWSER", raising=False)
 
     events = []
 
@@ -222,5 +232,17 @@ def test_system_endpoints_and_running_job_block(tmp_path, monkeypatch):
     ok_restart = client.post("/api/system/restart")
     assert ok_restart.status_code == 200
     assert ok_restart.json()["restarting"] is True
+    health = client.get("/healthz")
+    assert health.status_code == 200
+    assert health.json()["boot_id"] == ok_restart.json()["boot_id"]
     assert len(timers) == 1
     assert (tmp_path / "work" / desktop.RESTART_MARKER).is_file()
+
+
+def test_git_timeout_raises_friendly_value_error(tmp_path, monkeypatch):
+    def fake_run(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=["git", "fetch"], timeout=30.0)
+
+    monkeypatch.setattr(updater.subprocess, "run", fake_run)
+    with pytest.raises(ValueError, match="超时"):
+        updater._git(tmp_path, "fetch", "origin", "main", timeout=30.0)

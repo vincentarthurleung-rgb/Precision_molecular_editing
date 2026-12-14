@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -43,6 +44,8 @@ def create_app(config_path):
         workbench.pool.shutdown(wait=True)
 
     app = FastAPI(title="分子编辑 · 文献下载", lifespan=lifespan)
+    boot_id = uuid.uuid4().hex[:12]
+    app.state.boot_id = boot_id
     app.state.service = service
     app.state.workbench = workbench
 
@@ -99,7 +102,7 @@ def create_app(config_path):
 
     @app.get("/healthz")
     def health():
-        return {"status": "ok", "service": "precision-molecular-editing"}
+        return {"status": "ok", "service": "precision-molecular-editing", "boot_id": boot_id}
 
     @app.get("/api/settings")
     def settings():
@@ -393,7 +396,7 @@ def create_app(config_path):
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_text("1", encoding="utf-8")
             threading.Timer(0.25, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
-            return {"restarting": True, "mode": "desktop_managed"}
+            return {"restarting": True, "mode": "desktop_managed", "boot_id": boot_id}
         return {"restarting": False, "mode": "manual", "note": "请关闭并重新运行启动命令以加载新版本"}
 
     return app

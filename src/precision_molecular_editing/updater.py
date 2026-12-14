@@ -24,7 +24,8 @@ RELEASE_SHA_FILE = "work/.pme_release_sha"
 
 SAFE_ZIP_DIRS = ("src", "scripts", "tests", "docs", "deploy", ".github")
 SAFE_ZIP_FILES = (
-    "pyproject.toml", "README.md", "README.txt", "DOWNLOADS.txt", "DEPLOYMENT.txt",
+    "pyproject.toml", "README.md", "README.txt", "CHANGELOG.md", "AGENTS.md",
+    "DOWNLOADS.txt", "DEPLOYMENT.txt",
     "EXTRACTION_V2.md", "start.sh", "run.sh", "Dockerfile", "docker-compose.yml",
     ".dockerignore", ".gitignore", ".gitattributes", ".env.example",
     "requirements-tested.txt", "requirements-downloads-tested.txt",
@@ -107,13 +108,16 @@ def dependency_fingerprint(root: Path) -> str:
 
 
 def _git(root: Path, *args: str, timeout: float = 20.0) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+    try:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f"连接 GitHub 或执行 Git 命令超时（>{int(timeout)}s），请检查网络、代理或 SSH 配置后重试") from exc
 
 
 def _github_repo(root: Path, repo: str | None = None) -> str:
@@ -176,15 +180,20 @@ def _default_http_get(url: str, timeout: float = 20.0) -> bytes:
     token = os.environ.get("PME_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token.strip()}"
-    with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as client:
-        resp = client.get(url)
-        if resp.status_code in (401, 403, 404) and "github.com" in url:
-            raise ValueError(
-                f"GitHub ZIP 更新请求返回 HTTP {resp.status_code}：私有仓库不支持匿名 ZIP 在线更新，"
-                "请改用 git clone（SSH/授权）方式安装，或在 .env 中配置 PME_GITHUB_TOKEN"
-            )
-        resp.raise_for_status()
-        return resp.content
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as client:
+            resp = client.get(url)
+            if resp.status_code in (401, 403, 404) and "github.com" in url:
+                raise ValueError(
+                    f"GitHub ZIP 更新请求返回 HTTP {resp.status_code}：私有仓库不支持匿名 ZIP 在线更新，"
+                    "请改用 git clone（SSH/授权）方式安装，或在 .env 中配置 PME_GITHUB_TOKEN"
+                )
+            resp.raise_for_status()
+            return resp.content
+    except httpx.TimeoutException as exc:
+        raise ValueError(f"连接 GitHub 超时（>{int(timeout)}s），请检查网络或代理设置后重试") from exc
+    except httpx.HTTPError as exc:
+        raise ValueError(f"连接 GitHub 失败（{type(exc).__name__}），请检查网络或代理设置后重试") from exc
 
 
 def check_update(
