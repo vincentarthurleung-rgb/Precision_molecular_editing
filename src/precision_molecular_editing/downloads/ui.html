@@ -464,18 +464,25 @@ async function refreshJobs(){
 }
 $('#refresh').onclick=refreshJobs;
 const ATTENTION_PAPER_STATUSES=new Set(['failed','partial','waiting_model','unavailable','blocked','needs_review','budget_stopped','batch_limit','gate_pending']);
-function paperNeedsAction(p){
+function paperDeferredByBatch(p,job){
+ if(!job||job.status!=='batch_limit'||!p.selected)return false;
+ if(job.triage?.enabled&&!['pre_auto_approved','human_approved'].includes(p.data.triage?.status||''))return false;
+ return p.status==='queued';
+}
+function paperNeedsAction(p,job=null){
  const st=p.data.triage?.status||'';
  if(['pre_borderline','post_borderline'].includes(st))return true;
  if(ATTENTION_PAPER_STATUSES.has(p.status))return true;
+ if(paperDeferredByBatch(p,job))return true;
  if(p.assets?.some(a=>a.data?.identity?.status==='conflict'))return true;
  return false;
 }
-function explainPaper(p){
+function explainPaper(p,job=null){
  const t=p.data.triage||p.data.pre_triage||{};
  const st=t.status||'';
  const conflict=p.assets.find(a=>a.data?.identity?.status==='conflict');
  if(conflict)return '文件身份冲突：下载到的 PDF 与目标 DOI 不一致（已拦截），请核对或手动导入正确文件。';
+ if(paperDeferredByBatch(p,job))return '已达本批下载上限暂缓排队：点击上方「继续下一批」继续下载，或前往设置页调高每批上限。';
  if(st==='pre_borderline')return '待初筛审核：'+(t.reason||'模型判定为边界论文，需人工确认是否加入下载队列。');
  if(st==='post_borderline')return '待全文门禁审核：'+(t.reason||'缺少正文/SI 或实验依据待人工确认。');
  if(st==='eligible_for_extraction')return '已通过门禁，可进入 V2 提取。';
@@ -497,10 +504,10 @@ function explainPaper(p){
  if(p.status==='needs_review')return '已下载文件待人工核对身份，请确认文件或重新导入。';
  return '';
 }
-function paperRows(papers,selectable=false){
+function paperRows(papers,selectable=false,job=null){
  return `<table><thead><tr>${selectable?'<th>选择</th>':''}<th>论文与结论</th><th>正文</th><th>SI</th><th>文件／操作</th></tr></thead><tbody>${papers.map(p=>{
   const t=p.data.triage||{};
-  const reason=explainPaper(p);
+  const reason=explainPaper(p,job);
   const needReview=['pre_borderline','post_borderline'].includes(t.status);
   return `<tr>${selectable?`<td><input aria-label="选择论文" type="checkbox" class="paper-choice" value="${p.id}" ${p.selected?'checked':''}></td>`:''}<td><div class="paper-title">${esc(p.data.title||p.data.doi||p.data.url)}</div><small>${esc(p.data.doi||'DOI 待核对')}</small> ${badge(p.status)} ${t.status?badge(t.status):''}${reason?'<span class="paper-reason">'+esc(reason)+'</span>':''}</td><td>${badge(p.data.paper_status||'not_found')}</td><td>${badge(p.data.si_status||'not_found_not_proven_absent')}</td><td>${p.assets.map(a=>`<div><a href="/api/files/${a.id}" target="_blank" rel="noopener">${esc(a.data.source_link_text||(a.role==='si'?'SI':'正文'))} · ${a.sha256.slice(0,8)}</a> ${badge(a.data.identity.status)}</div>`).join('')}<div class="actions" style="margin-top:8px">${needReview?'<button class="primary" data-go="review">去审核</button>':''}<button data-import="${p.id}" data-role="paper">导入正文</button><button data-import="${p.id}" data-role="si">导入SI</button></div></td></tr>`;
  }).join('')}</tbody></table>`;
@@ -516,10 +523,14 @@ function buildDiagnostics(d){
  const partial=ps.filter(p=>p.status==='partial');
  const unavailable=ps.filter(p=>p.status==='unavailable');
  const blocked=ps.filter(p=>p.status==='blocked'||(p.data.blocked_steps?.length&&p.data.paper_status!=='verified'));
+ const deferred=ps.filter(p=>paperDeferredByBatch(p,d));
  const eligible=ps.filter(p=>p.data.triage?.status==='eligible_for_extraction');
  const items=[];
  if(d.error){
   items.push({cls:'bad',title:'任务异常中断',desc:d.error,btn:'<button data-action="resume">重试任务</button>'});
+ }
+ if(d.status==='batch_limit'){
+  items.push({cls:'warn',title:deferred.length?'已达本批下载上限，还有 '+deferred.length+' 篇已选论文排队等待继续':'已达本批下载上限，任务已暂缓',desc:'本批处理篇数已达上限，剩余已选论文尚未下载。点击右侧「继续下一批」继续下载，或前往设置页调高每批上限。',btn:'<button class="primary" data-action="resume">继续下一批</button> <button data-go="settings">调整批次上限</button>'});
  }
  if(d.status==='awaiting_selection'){
   items.push({cls:'warn',title:'请勾选要下载的候选论文',desc:'检索已完成，请在下方列表中勾选目标论文后点击「下载勾选的论文」。',btn:''});
@@ -554,7 +565,7 @@ function buildDiagnostics(d){
  }
  if(!items.length){
   if(['running','queued'].includes(d.status))items.push({cls:'',title:'任务正在后台执行中',desc:'系统正在自动检索、下载与核对文献身份，页面会自动刷新进度。',btn:''});
-  else if(d.status==='needs_attention'||ps.some(paperNeedsAction))items.push({cls:'warn',title:'任务存在待处理论文',desc:'请查看下方「需处理 / 待审核」列表确认各篇论文状态。',btn:'<button data-action="resume">继续／重试</button>'});
+  else if(d.status==='needs_attention'||ps.some(p=>paperNeedsAction(p,d)))items.push({cls:'warn',title:'任务存在待处理论文',desc:'请查看下方「需处理 / 待审核」列表确认各篇论文状态。',btn:'<button data-action="resume">继续／重试</button>'});
   else items.push({cls:'good',title:'当前没有待处理问题',desc:'所有候选论文均已完成处理或按规则拦截。',btn:''});
  }
  return '<div class="diag-list">'+items.map(it=>`<div class="diag-item ${it.cls?'is-'+it.cls:''}"><div><strong>${esc(it.title)}</strong><p>${esc(it.desc)}</p></div><div class="actions">${it.btn}</div></div>`).join('')+'</div>';
@@ -566,7 +577,7 @@ async function showJob(id){
  let select=d.status==='awaiting_selection';
  let u=d.usage||{};
  const ps=d.papers||[];
- const needAction=paperNeedsAction;
+ const needAction=p=>paperNeedsAction(p,d);
  const passed=p=>p.data.triage?.status==='eligible_for_extraction'||(!d.triage?.enabled&&p.status==='complete');
  const rejected=p=>['pre_rejected','post_rejected','human_rejected','already_collected'].includes(p.data.triage?.status||'');
  const counts={all:ps.length,action:ps.filter(needAction).length,passed:ps.filter(passed).length,rejected:ps.filter(rejected).length};
@@ -608,7 +619,7 @@ async function showJob(id){
      <button type="button" class="${jobPaperFilter==='rejected'?'active':''}" data-pfilter="rejected">已拦截 / 去重 (${counts.rejected})</button>
     </div>
    </div>
-   ${filtered.length?paperRows(filtered,select):'<div class="empty">当前筛选条件下暂无论文。</div>'}
+   ${filtered.length?paperRows(filtered,select,d):'<div class="empty">当前筛选条件下暂无论文。</div>'}
    ${select?'<button class="primary" id="download-selected" style="margin-top:16px">下载勾选的论文 →</button>':''}
   </div>
   <details class="card tech-log" style="padding:18px 24px" ${logOpen?'open':''}>

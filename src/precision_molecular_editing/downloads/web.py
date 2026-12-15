@@ -445,9 +445,20 @@ def create_app(config_path):
             raise HTTPException(409, str(exc)) from exc
         if desktop_mode:
             marker = PROJECT / "work" / RESTART_MARKER
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.write_text("1", encoding="utf-8")
-            threading.Timer(0.25, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
+            marker_created = False
+            try:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text("1", encoding="utf-8")
+                marker_created = True
+                threading.Timer(0.25, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
+            except Exception:
+                if marker_created:
+                    try:
+                        marker.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                updater.clear_restarting(PROJECT)
+                raise
             return {"restarting": True, "mode": "desktop_managed", "boot_id": boot_id}
         return {"restarting": False, "mode": "manual", "note": "请关闭并重新运行启动命令以加载新版本"}
 

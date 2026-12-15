@@ -180,6 +180,8 @@ def export(root, cfg, papers, tier="cross-verified"):
     summary = {"tier": tier, "samples": len(accepted), "excluded": len(exclusions), "output": str(folder),
                "allowed_primary_classes": [] if allowed_classes is None else list(allowed_classes),
                "splits": {name: sum(r["split"] == name for r in accepted) for name in ("train", "val", "test")}}
+    if allowed_classes is None:
+        summary["allowed_primary_classes_unfiltered"] = True
     summary.update(positive=sum(r["is_positive"] for r in accepted),
                    negative=sum(not r["is_positive"] for r in accepted),
                    classes=dict(Counter(r["primary_class"] or "unclassified" for r in accepted)),

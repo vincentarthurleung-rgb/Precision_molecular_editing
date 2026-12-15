@@ -447,3 +447,217 @@ def test_v2_concurrent_export_returns_409_immediately_without_deadlock(tmp_path,
         assert client.post(f"/api/v2/jobs/{jid}/export", json={"tier": "cross-verified"}).status_code == 409
         assert client.post(f"/api/v2/jobs/{jid}/records/r1/review", json={"decision": "reject"}).status_code == 409
         assert client.post(f"/api/v2/conflicts/{jid}/c1/resolve", json={"action": "exclude"}).status_code == 409
+
+
+def test_legacy_empty_tier_filter_does_not_promote_to_unfiltered_on_snapshot(tmp_path):
+    root = tmp_path / "extraction_v2"
+    (root / "cross-verified").mkdir(parents=True)
+    # Legacy v0.3.5 / v0.3.0 artifact: empty allowed_primary_classes without explicit opt-out flag.
+    (root / "cross-verified" / "summary.json").write_text(
+        json.dumps({"tier": "cross-verified", "allowed_primary_classes": []}),
+        encoding="utf-8",
+    )
+    legacy_state = {
+        "exports_by_tier": {"cross-verified": {"allowed_primary_classes": []}},
+    }
+    _, tier_exports = v2_pipeline._apply_tier_snapshot(root, legacy_state)
+    assert "cross-verified" not in tier_exports
+    assert "cross-verified" in (legacy_state.get("invalidated_tiers") or [])
+
+    # Summary-only unfiltered without state confirmation must also stay invalidated.
+    (root / "cross-verified" / "summary.json").write_text(
+        json.dumps({"tier": "cross-verified", "allowed_primary_classes": [], "allowed_primary_classes_unfiltered": True}),
+        encoding="utf-8",
+    )
+    summary_only_state = {}
+    _, tier_exports = v2_pipeline._apply_tier_snapshot(root, summary_only_state)
+    assert "cross-verified" not in tier_exports
+    assert "cross-verified" in (summary_only_state.get("invalidated_tiers") or [])
+
+    # New explicit opt-out recorded in BOTH state and summary is preserved.
+    explicit_state = {
+        "exports_by_tier": {
+            "cross-verified": {
+                "allowed_primary_classes": [],
+                "allowed_primary_classes_unfiltered": True,
+            }
+        }
+    }
+    _, tier_exports = v2_pipeline._apply_tier_snapshot(root, explicit_state)
+    assert tier_exports["cross-verified"]["allowed_primary_classes"] == []
+    assert tier_exports["cross-verified"]["allowed_primary_classes_unfiltered"] is True
+    assert "invalidated_tiers" not in explicit_state
+
+
+def test_interrupted_export_followed_by_review_reset_preserves_filter_invalidation(tmp_path, monkeypatch):
+    from precision_molecular_editing.extraction_v2 import layout
+    from precision_molecular_editing.sources import digest
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env"}', encoding="utf-8")
+
+    app = create_app(cfg_path)
+    jid = app.state.service.create(inputs=["10.1038/s41467-025-62547-7"], mode="papers")
+    v2_root = app.state.workbench.root(jid)
+    (v2_root / "cross-verified").mkdir(parents=True, exist_ok=True)
+    pdf_path = v2_root.parent / "paper.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%test\n")
+    pdf_sha = layout.sha(pdf_path)
+    triage_rep = {"status": "eligible_for_extraction", "asset_hashes": {"a1": pdf_sha}}
+    papers = [
+        {
+            "id": "p1",
+            "doi": "10.1038/test",
+            "triage_report": triage_rep,
+            "data": {"doi": "10.1038/test", "triage": triage_rep},
+            "assets": [
+                {
+                    "id": "a1",
+                    "role": "paper",
+                    "path": str(pdf_path),
+                    "sha256": pdf_sha,
+                    "data": {"identity": {"status": "verified"}, "content_type": "application/pdf"},
+                }
+            ],
+        }
+    ]
+    manifest_path = v2_root.parent / "eligible-manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "schema": "pme.acquisition.v1",
+                "job_id": jid,
+                "triage_report": {"profile": {"enabled": True}},
+                "papers": papers,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    row = {"reaction_id": "r1", "paper_id": "p1", "primary_class": "oxidation"}
+    row["record_hash"] = digest(row)
+    (v2_root / "annotations.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    (v2_root / "chemir.jsonl").write_text(json.dumps({"reaction_id": "r1"}) + "\n", encoding="utf-8")
+    hashes = {name: layout.sha(v2_root / name) for name in ("chemir.jsonl", "annotations.jsonl")}
+
+    # Simulate interrupted export: summary.json has skeletal_editing, while state.json still has old unfiltered config.
+    (v2_root / "cross-verified" / "summary.json").write_text(
+        json.dumps({"tier": "cross-verified", "allowed_primary_classes": ["skeletal_editing"]}),
+        encoding="utf-8",
+    )
+    state = {
+        "manifest_hash": digest(layout.manifest_papers(manifest_path)),
+        "compiled_hashes": hashes,
+        "jobs": [],
+        "exports_by_tier": {
+            "cross-verified": {
+                "allowed_primary_classes": [],
+                "allowed_primary_classes_unfiltered": True,
+            }
+        },
+    }
+    (v2_root / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    app.state.workbench.review_record(jid, "r1", {"decision": "reset"})
+
+    persisted = json.loads((v2_root / "state.json").read_text(encoding="utf-8"))
+    assert "cross-verified" in (persisted.get("invalidated_tiers") or [])
+    assert "cross-verified" not in (persisted.get("exports_by_tier") or {})
+    assert not (v2_root / "cross-verified" / "summary.json").exists()
+    # Subsequent conflict resolution snapshot must stay invalidated.
+    assert v2_pipeline._snapshot_tier_exports(v2_root, persisted) == {}
+
+
+def test_desktop_restart_failure_releases_exclusive_lock(tmp_path, monkeypatch):
+    from pathlib import Path
+    import threading
+    from precision_molecular_editing.desktop import RESTART_MARKER
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    monkeypatch.setenv("PME_DESKTOP_MODE", "1")
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env"}', encoding="utf-8")
+    client = TestClient(create_app(cfg_path), raise_server_exceptions=False)
+
+    real_write_text = Path.write_text
+    fail_once = {"flag": True}
+
+    def flaky_write_text(self, *args, **kwargs):
+        if fail_once["flag"] and self.name == RESTART_MARKER:
+            fail_once["flag"] = False
+            raise OSError("simulated marker write failure")
+        return real_write_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", flaky_write_text)
+    resp = client.post("/api/system/restart")
+    assert resp.status_code == 500
+    assert not (tmp_path / "work" / RESTART_MARKER).exists()
+
+    # Exclusive lock and _RESTARTING_ROOTS must have been released on error.
+    updater.assert_no_update_running(tmp_path)
+    with updater.operation_lock(tmp_path):
+        pass
+
+    # Retry restart now succeeds cleanly (stub Timer so test process does not receive SIGTERM).
+    started = []
+
+    class DummyTimer:
+        def __init__(self, interval, fn):
+            self.interval = interval
+            self.fn = fn
+
+        def start(self):
+            started.append(self.interval)
+
+    monkeypatch.setattr(threading, "Timer", DummyTimer)
+    try:
+        retry = client.post("/api/system/restart")
+        assert retry.status_code == 200
+        assert retry.json()["restarting"] is True
+        assert started == [0.25]
+    finally:
+        updater.clear_restarting(tmp_path)
+
+
+def test_cli_download_run_does_not_initialize_sqlite_when_update_locked(tmp_path, monkeypatch):
+    import sys
+    from precision_molecular_editing import cli
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    dl_dir = tmp_path / "outputs/fresh_downloads"
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text(
+        json.dumps({"root": "outputs/fresh_downloads", "env_file": ".env", "mode": "papers", "inputs": ["10.1038/test"]}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(sys, "argv", ["pme", "--config", str(cfg_path), "download-run"])
+    with updater._update_lock(tmp_path):
+        with pytest.raises(SystemExit) as exc:
+            cli.main()
+        assert exc.value.code == 2
+        assert not (dl_dir / "acquisition.sqlite3").exists()
+        assert not dl_dir.exists()
+
+
+def test_ui_html_surfaces_batch_limit_deferred_papers():
+    from pathlib import Path
+
+    ui_path = Path(dl_config.__file__).resolve().parent / "ui.html"
+    html = ui_path.read_text(encoding="utf-8")
+    assert "function paperDeferredByBatch(p,job)" in html
+    assert "if(d.status==='batch_limit')" in html
+    assert "继续下一批" in html
+    assert "paperRows(filtered,select,d)" in html

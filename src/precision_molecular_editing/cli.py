@@ -82,9 +82,9 @@ def main():
         else:
             from . import updater
             from .downloads import config as dl_config
-            service = Service(cfg)
             try:
                 with updater.operation_lock(dl_config.PROJECT):
+                    service = Service(cfg)
                     jid = service.create()
                     if service.store.job(jid)["control"]:
                         service.control(jid, "resume")

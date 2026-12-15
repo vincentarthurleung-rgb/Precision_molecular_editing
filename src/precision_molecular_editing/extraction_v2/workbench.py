@@ -451,6 +451,8 @@ class V2WorkbenchService:
                     approved[rid] = record
                 elif action == "reject":
                     excluded[rid] = entry
+                pipeline._apply_tier_snapshot(root, state)
+                atomic_write_json(root/"state.json", state)
                 for tier in TIERS:
                     invalidate(root/tier)
                 atomic_write_jsonl(approved_path, approved.values())

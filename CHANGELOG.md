@@ -2,6 +2,17 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.7] - 2026-12-15
+
+### 跨版本数据纯度、异常恢复与分批下载修复（Fixed）
+- **禁止将历史空过滤条件自动推断为取消过滤**：`export_editpredict.py` 在显式不限类别导出时同步向 `summary.json` 写入 `allowed_primary_classes_unfiltered: true`；`extraction_v2/pipeline.py` 的 `_snapshot_tier_exports()` 仅接受同一档位有明确 `allowed_primary_classes_unfiltered: true` 标记的放宽记录，遇到历史空数组、仅剩摘要的无过滤记录或冲突配置时一律保持该档失效等待人工确认。
+- **修复导出中断后审阅重置丢失过滤冲突证据**：`extraction_v2/workbench.py` 的 `review_record()` 在删除两档 `summary.json` 前先调用 `pipeline._apply_tier_snapshot(root, state)` 并持久化 `state.json`，确保中断产生的过滤冲突被固化为 `invalidated_tiers`，后续裁决不会误重导出非目标反应。
+- **修复桌面重启中途失败后独占锁未释放**：`downloads/web.py` 的 `POST /api/system/restart` 将标记写入与退出计时器纳入统一异常回滚块，失败时清理半写入标记并调用 `updater.clear_restarting(PROJECT)` 释放独占锁，不再导致服务持续返回 409。
+- **修复分批下载到达上限后误报“当前没有待处理问题”**：`downloads/ui.html` 新增 `paperDeferredByBatch()`，当任务处于 `batch_limit` 状态时准确统计并展示剩余排队论文，显示「继续下一批」与「调整批次上限」行动卡片，并将其纳入「需处理 / 待审核」筛选。
+- **CLI 下载被更新锁拒绝前零数据库初始化**：将 `cli.py` 中 `Service(cfg)` 初始化移入 `updater.operation_lock()` 内部，确保更新期间拒绝 CLI 下载时不会提前创建目录或 `acquisition.sqlite3`。
+
+---
+
 ## [0.3.6] - 2026-12-15
 
 ### 并发、CLI 一致性与详情页修复（Fixed）

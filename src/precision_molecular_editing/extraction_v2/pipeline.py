@@ -213,58 +213,77 @@ def load_state(root, papers):
     return state
 
 
-def _snapshot_tier_exports(root, state):
-    """Capture per-tier export settings BEFORE compile_state() invalidates summary.json.
+def _read_tier_filter(mapping):
+    """Parse a persisted filter record without ever promoting legacy empty arrays to unfiltered.
 
-    Every tier must have a verifiable allowed_primary_classes filter (either an explicit
-    list in state.exports_by_tier or in the existing summary.json, and the two must not
-    conflict). If a tier's filter cannot be reliably recovered, omit it so auto-export
-    leaves that tier invalidated instead of silently exporting an unfiltered dataset.
+    Returns (status, filter_list) where status is one of:
+    - "missing": no allowed_primary_classes field present
+    - "invalid": field cannot be parsed as valid primary classes
+    - "ambiguous_empty": empty list without explicit allowed_primary_classes_unfiltered=True
+    - "valid": verified non-empty class list, or [] with allowed_primary_classes_unfiltered=True
+    """
+    if not isinstance(mapping, dict) or "allowed_primary_classes" not in mapping or mapping["allowed_primary_classes"] is None:
+        return "missing", None
+    try:
+        norm = normalize_allowed_classes(mapping["allowed_primary_classes"])
+    except ValueError:
+        return "invalid", None
+    if norm is None:
+        if mapping.get("allowed_primary_classes_unfiltered") is True:
+            return "valid", []
+        return "ambiguous_empty", None
+    return "valid", list(norm)
+
+
+def _snapshot_tier_exports(root, state):
+    """Capture per-tier export settings BEFORE compile_state() or review invalidates summary.json.
+
+    Every tier must have a verifiable allowed_primary_classes filter (either a non-empty class
+    list, or an empty list explicitly accompanied by allowed_primary_classes_unfiltered=True in
+    state.exports_by_tier). If a tier's filter is legacy/ambiguous, summary-only unfiltered,
+    conflicting, or previously invalidated, omit it so auto-export leaves that tier invalidated
+    instead of silently exporting an unfiltered dataset.
     """
     saved = dict(state.get("exports_by_tier") or {})
+    invalidated = set(state.get("invalidated_tiers") or [])
     result = {}
     for tier in ("cross-verified", "human-reviewed"):
-        saved_entry = saved.get(tier) if isinstance(saved.get(tier), dict) else None
-        saved_filter = None
-        saved_has_filter = False
-        if saved_entry is not None and "allowed_primary_classes" in saved_entry and saved_entry["allowed_primary_classes"] is not None:
-            try:
-                norm = normalize_allowed_classes(saved_entry["allowed_primary_classes"])
-                saved_filter = [] if norm is None else list(norm)
-                saved_has_filter = True
-            except ValueError:
-                saved_has_filter = False
+        if tier in invalidated:
+            # Previously invalidated due to conflict/missing/legacy filter; stay invalidated until explicit export.
+            continue
 
-        summary_filter = None
-        summary_has_filter = False
+        saved_entry = saved.get(tier) if isinstance(saved.get(tier), dict) else None
+        saved_status, saved_filter = _read_tier_filter(saved_entry)
+
+        summary_status, summary_filter = "missing", None
         summary_path = root/tier/"summary.json"
         if summary_path.is_file():
             try:
                 prev_summary = json.loads(summary_path.read_text(encoding="utf-8"))
-                if isinstance(prev_summary, dict) and "allowed_primary_classes" in prev_summary and prev_summary["allowed_primary_classes"] is not None:
-                    norm = normalize_allowed_classes(prev_summary["allowed_primary_classes"])
-                    summary_filter = [] if norm is None else list(norm)
-                    summary_has_filter = True
             except (OSError, ValueError):
-                summary_has_filter = False
+                summary_status = "invalid"
+            else:
+                summary_status, summary_filter = _read_tier_filter(prev_summary)
 
-        if saved_has_filter and summary_has_filter and saved_filter != summary_filter:
+        if saved_status in ("invalid", "ambiguous_empty") or summary_status in ("invalid", "ambiguous_empty"):
+            continue
+        if saved_status == "valid" and summary_status == "valid" and saved_filter != summary_filter:
             # Conflicting filter records: refuse to auto-export this tier.
             continue
-        if tier in (state.get("invalidated_tiers") or []) and not summary_has_filter:
-            # Previously invalidated due to conflict/missing filter; stay invalidated until explicit export.
-            continue
-        if saved_has_filter:
+        if saved_status == "valid":
             tier_cfg = dict(saved_entry)
-            tier_cfg["allowed_primary_classes"] = saved_filter
+            tier_cfg["allowed_primary_classes"] = list(saved_filter)
             if saved_filter == []:
                 tier_cfg["allowed_primary_classes_unfiltered"] = True
+            else:
+                tier_cfg.pop("allowed_primary_classes_unfiltered", None)
             result[tier] = tier_cfg
-        elif summary_has_filter:
+        elif summary_status == "valid" and summary_filter:
+            # Only recover a non-empty restrictive filter from summary-only legacy state;
+            # never recover an unfiltered export from summary.json alone.
             tier_cfg = dict(saved_entry) if saved_entry is not None else dict(state.get("export") or {})
-            tier_cfg["allowed_primary_classes"] = summary_filter
-            if summary_filter == []:
-                tier_cfg["allowed_primary_classes_unfiltered"] = True
+            tier_cfg["allowed_primary_classes"] = list(summary_filter)
+            tier_cfg.pop("allowed_primary_classes_unfiltered", None)
             result[tier] = tier_cfg
     return result
 
@@ -405,9 +424,11 @@ def run(cfg, command, tier="cross-verified", *, model=None, ocr=None, mapper=Non
             for k in ("audit", "resolutions"):
                 state[k] = previous[k]
             if previous.get("manifest_hash") == state["manifest_hash"]:
-                inherited_tiers = _snapshot_tier_exports(root, previous)
+                _, inherited_tiers = _apply_tier_snapshot(root, previous)
                 if inherited_tiers:
                     state["exports_by_tier"] = inherited_tiers
+                if previous.get("invalidated_tiers"):
+                    state["invalidated_tiers"] = list(previous["invalidated_tiers"])
             excluded = {a["conflict_id"] for a in state["audit"] if a["action"] == "exclude"}
             for job in jobs:
                 for graph in job["graphs"].values():
