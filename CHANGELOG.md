@@ -2,6 +2,16 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.6] - 2026-12-15
+
+### 并发、CLI 一致性与详情页修复（Fixed）
+- **统一共享默认类别过滤策略**：在 `export_editpredict.resolve_allowed_classes()` 统一处理默认类别过滤，CLI 与网页端完全一致；对旧版残留的 `allowed_primary_classes = []`（无显式 `allowed_primary_classes_unfiltered: true` 标记）自动收紧为 `["skeletal_editing"]`，杜绝 CLI 使用旧配置时混入普通氧化反应。
+- **彻底消除 V2 重跑与并发导出/审阅/裁决死锁**：`web.py` 中 V2 同步接口改用 `operation_lock`（不持全局 `_LIFECYCLE_LOCK` 阻塞等待任务锁），且 `workbench.export`、`workbench.review_record`、`pipeline.resolve` 对任务级 `v2.lock` 全部采用非阻塞模式（`blocking=False`），任务忙时立即返回 HTTP `409`。
+- **补齐 CLI 下载与跨进程桌面重启互斥**：CLI `download-run` 与 `Service.run` 纳入项目级 `operation_lock` 共享锁（更新期间拒绝创建任务，零数据库写入）；桌面 `POST /api/system/restart` 申请并持久保持项目级独占锁 `LOCK_EX` 直至旧进程退出，彻底实现独立 CLI 进程与桌面重启双向互斥。
+- **修复任务详情页遗漏待处理状态**：统一 `paperNeedsAction()` 状态集合，将 `failed`、`partial`、`waiting_model`、`unavailable`、`budget_stopped`、`batch_limit` 全部纳入诊断待办卡片与「需处理 / 待审核」筛选，不再误报“当前没有待处理问题”。
+
+---
+
 ## [0.3.5] - 2026-12-15
 
 ### 界面与交互优化（Improved）

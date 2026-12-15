@@ -418,44 +418,48 @@ class V2WorkbenchService:
                 or not isinstance(note, str) or len(note) > 1000):
             raise ValueError("审阅操作或备注无效")
         root = self.root(jid)
-        with pipeline.locked(root):
-            path, _ = self.manifest(root)
-            state = pipeline.load_state(root, layout.manifest_papers(path))
-            if any(layout.sha(root/name) != state["compiled_hashes"][name] for name in ("chemir.jsonl", "annotations.jsonl")):
-                raise ValueError("编译文件已变化，请重新编译")
-            row = self.find_row(root, rid)
-            fingerprint = digest({k: v for k, v in row.items() if k != "record_hash"})
-            if data.get("annotation_sha256", fingerprint) != fingerprint:
-                raise ValueError("标注已更新，请刷新页面重新审阅")
-            approved_path = root/"reviewed_records.jsonl"
-            excluded_path = root/"human_excluded.jsonl"
-            approved = {r["reaction_id"]: r for r in iter_jsonl(approved_path)}
-            excluded = {r["reaction_id"]: r for r in iter_jsonl(excluded_path)}
-            approved.pop(rid, None)
-            excluded.pop(rid, None)
-            entry = {"reaction_id": rid, "decision": action, "note": note, "time": now(), "annotation_sha256": fingerprint}
-            if action == "approve":
-                reason = admission(row, "cross-verified")
-                if reason:
-                    raise ValueError("请先解决导出门禁问题 " + reason)
-                record = next(r for r in iter_jsonl(root/"chemir.jsonl") if r["reaction_id"] == rid)
-                fields = record["extensions"]["editpredict"]
-                if fields["annotation_sha256"] != fingerprint or digest(record) != row["record_hash"]:
-                    raise ValueError("当前记录与标注不匹配")
-                record["curation_status"] = "reviewed"
-                fields.update(human_verified=True, reviewed_annotation_sha256=fingerprint)
-                if ChemIR().validate(record):
-                    raise ValueError("审阅副本未通过 ChemIR 校验")
-                approved[rid] = record
-            elif action == "reject":
-                excluded[rid] = entry
-            for tier in TIERS:
-                invalidate(root/tier)
-            atomic_write_jsonl(approved_path, approved.values())
-            atomic_write_jsonl(excluded_path, excluded.values())
-            with (root/"review_history.jsonl").open("a") as log:
-                log.write(json.dumps(entry, ensure_ascii=False)+"\n")
-            return entry
+        from .. import updater
+        try:
+            with pipeline.locked(root, blocking=False):
+                path, _ = self.manifest(root)
+                state = pipeline.load_state(root, layout.manifest_papers(path))
+                if any(layout.sha(root/name) != state["compiled_hashes"][name] for name in ("chemir.jsonl", "annotations.jsonl")):
+                    raise ValueError("编译文件已变化，请重新编译")
+                row = self.find_row(root, rid)
+                fingerprint = digest({k: v for k, v in row.items() if k != "record_hash"})
+                if data.get("annotation_sha256", fingerprint) != fingerprint:
+                    raise ValueError("标注已更新，请刷新页面重新审阅")
+                approved_path = root/"reviewed_records.jsonl"
+                excluded_path = root/"human_excluded.jsonl"
+                approved = {r["reaction_id"]: r for r in iter_jsonl(approved_path)}
+                excluded = {r["reaction_id"]: r for r in iter_jsonl(excluded_path)}
+                approved.pop(rid, None)
+                excluded.pop(rid, None)
+                entry = {"reaction_id": rid, "decision": action, "note": note, "time": now(), "annotation_sha256": fingerprint}
+                if action == "approve":
+                    reason = admission(row, "cross-verified")
+                    if reason:
+                        raise ValueError("请先解决导出门禁问题 " + reason)
+                    record = next(r for r in iter_jsonl(root/"chemir.jsonl") if r["reaction_id"] == rid)
+                    fields = record["extensions"]["editpredict"]
+                    if fields["annotation_sha256"] != fingerprint or digest(record) != row["record_hash"]:
+                        raise ValueError("当前记录与标注不匹配")
+                    record["curation_status"] = "reviewed"
+                    fields.update(human_verified=True, reviewed_annotation_sha256=fingerprint)
+                    if ChemIR().validate(record):
+                        raise ValueError("审阅副本未通过 ChemIR 校验")
+                    approved[rid] = record
+                elif action == "reject":
+                    excluded[rid] = entry
+                for tier in TIERS:
+                    invalidate(root/tier)
+                atomic_write_jsonl(approved_path, approved.values())
+                atomic_write_jsonl(excluded_path, excluded.values())
+                with (root/"review_history.jsonl").open("a") as log:
+                    log.write(json.dumps(entry, ensure_ascii=False)+"\n")
+                return entry
+        except BlockingIOError as exc:
+            raise updater.UpdateBlockedError("当前任务正在执行提取或编译，请等待完成后再审阅") from exc
 
     def export(self, jid, data):
         from ..export_editpredict import DEFAULT_ALLOWED_PRIMARY_CLASSES, normalize_allowed_classes
@@ -463,26 +467,34 @@ class V2WorkbenchService:
         if tier not in TIERS or data.keys() - {"tier", "drug_edit_kg", "parquet", "allowed_primary_classes"}:
             raise ValueError("导出选项无效")
         root = self.root(jid)
-        cfg = self.job_config(root)
-        for k in ("parquet", "drug_edit_kg"):
-            if k in data:
-                if type(data[k]) is not bool:
-                    raise ValueError("导出选项应为布尔值")
-                cfg[k] = data[k]
-        if "allowed_primary_classes" in data and data["allowed_primary_classes"] is not None:
-            norm = normalize_allowed_classes(data["allowed_primary_classes"])
-            cfg["allowed_primary_classes"] = [] if norm is None else list(norm)
-        elif ("allowed_primary_classes" not in cfg or cfg.get("allowed_primary_classes") is None
-              or (cfg.get("allowed_primary_classes") == [] and not cfg.get("allowed_primary_classes_unfiltered"))):
-            cfg["allowed_primary_classes"] = list(DEFAULT_ALLOWED_PRIMARY_CLASSES)
-        if cfg["parquet"] and not find_spec("pyarrow"):
-            raise ValueError("当前环境尚未安装 pyarrow，请关闭 Parquet 或安装可选依赖")
-        if not (root/"state.json").exists():
-            raise ValueError("请先完成提取")
-        safe_file(root, tier, "drug_edit_kg_export")
-        with pipeline.locked(root):
-            pipeline.run(cfg, "v2-export-dataset", tier, lock_held=True)
-            return self.exports(root)[tier]
+        from .. import updater
+        try:
+            with pipeline.locked(root, blocking=False):
+                cfg = self.job_config(root)
+                for k in ("parquet", "drug_edit_kg"):
+                    if k in data:
+                        if type(data[k]) is not bool:
+                            raise ValueError("导出选项应为布尔值")
+                        cfg[k] = data[k]
+                if "allowed_primary_classes" in data and data["allowed_primary_classes"] is not None:
+                    norm = normalize_allowed_classes(data["allowed_primary_classes"])
+                    cfg["allowed_primary_classes"] = [] if norm is None else list(norm)
+                    if norm is None:
+                        cfg["allowed_primary_classes_unfiltered"] = True
+                    else:
+                        cfg.pop("allowed_primary_classes_unfiltered", None)
+                elif ("allowed_primary_classes" not in cfg or cfg.get("allowed_primary_classes") is None
+                      or (cfg.get("allowed_primary_classes") == [] and not cfg.get("allowed_primary_classes_unfiltered"))):
+                    cfg["allowed_primary_classes"] = list(DEFAULT_ALLOWED_PRIMARY_CLASSES)
+                if cfg["parquet"] and not find_spec("pyarrow"):
+                    raise ValueError("当前环境尚未安装 pyarrow，请关闭 Parquet 或安装可选依赖")
+                if not (root/"state.json").exists():
+                    raise ValueError("请先完成提取")
+                safe_file(root, tier, "drug_edit_kg_export")
+                pipeline.run(cfg, "v2-export-dataset", tier, lock_held=True)
+                return self.exports(root)[tier]
+        except BlockingIOError as exc:
+            raise updater.UpdateBlockedError("当前任务正在执行提取或编译，请等待完成后再导出") from exc
 
     def download(self, jid, tier, artifact):
         root = self.root(jid)

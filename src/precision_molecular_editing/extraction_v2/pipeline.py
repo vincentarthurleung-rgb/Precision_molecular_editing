@@ -257,10 +257,14 @@ def _snapshot_tier_exports(root, state):
         if saved_has_filter:
             tier_cfg = dict(saved_entry)
             tier_cfg["allowed_primary_classes"] = saved_filter
+            if saved_filter == []:
+                tier_cfg["allowed_primary_classes_unfiltered"] = True
             result[tier] = tier_cfg
         elif summary_has_filter:
             tier_cfg = dict(saved_entry) if saved_entry is not None else dict(state.get("export") or {})
             tier_cfg["allowed_primary_classes"] = summary_filter
+            if summary_filter == []:
+                tier_cfg["allowed_primary_classes_unfiltered"] = True
             result[tier] = tier_cfg
     return result
 
@@ -290,49 +294,51 @@ def _project_root_for_lock() -> Path:
 
 def resolve(root, conflict_id, action, smiles=None, note="", mapper=None):
     from .. import updater
-    with updater.operation_lock(_project_root_for_lock()), locked(root):
-        papers = layout.manifest_papers(root.parent/"eligible-manifest.json")
-        state = load_state(root, papers)
-        for job in state["jobs"]:
-            for graph in job["graphs"].values():
-                check = graph["check"]
-                if graph["conflict_id"] != conflict_id or check["status"] != "structure_conflict" or job.get("excluded"):
-                    continue
-                if action != "exclude" and layout.sha(root/"images"/(graph["image_sha256"]+".png")) != graph["image_sha256"]:
-                    raise ValueError("裁剪图已变化，不能裁决")
-                if action == "exclude":
-                    job["excluded"] = True
-                else:
-                    raw = {"ocsr": check["ocsr"], "vision": check["vision"], "manual": smiles}.get(action)
-                    result = cross_verify(raw, raw, formula=check["formula"], exact_mass=check["exact_mass"], hrms=check.get("hrms"),
-                                          abbreviations=state["ml"].get("abbreviations"))
-                    if result["status"] != "cross_verified_exact":
-                        raise ValueError("无效 SMILES 或违反原文分子式、质量约束")
-                    graph["check"] = {**check, "status": "human_resolved", "smiles": result["smiles"],
-                                      "resolution_action": action, "resolution_input": raw}
-                    state["resolutions"][conflict_id] = graph["check"]
-                from ..downloads.store import now
-                state["audit"].append({"time": now(), "conflict_id": conflict_id, "reaction_id": job["reaction_id"],
-                                       "action": action, "note": note, "before": check, "after": graph["check"]})
-                # Snapshot & persist validated tier filters BEFORE compile_state() invalidates old summary.json files.
-                existing_tiers, tier_exports = _apply_tier_snapshot(root, state)
-                result = compile_state(state, root, mapper or backend(state["ml"]))
-                for tier in existing_tiers:
-                    tier_cfg = tier_exports.get(tier)
-                    if tier_cfg is not None:
-                        export(root, tier_cfg, papers, tier)
-                return result
-        raise ValueError("该分歧不存在或已经处理")
+    try:
+        with updater.operation_lock(_project_root_for_lock()), locked(root, blocking=False):
+            papers = layout.manifest_papers(root.parent/"eligible-manifest.json")
+            state = load_state(root, papers)
+            for job in state["jobs"]:
+                for graph in job["graphs"].values():
+                    check = graph["check"]
+                    if graph["conflict_id"] != conflict_id or check["status"] != "structure_conflict" or job.get("excluded"):
+                        continue
+                    if action != "exclude" and layout.sha(root/"images"/(graph["image_sha256"]+".png")) != graph["image_sha256"]:
+                        raise ValueError("裁剪图已变化，不能裁决")
+                    if action == "exclude":
+                        job["excluded"] = True
+                    else:
+                        raw = {"ocsr": check["ocsr"], "vision": check["vision"], "manual": smiles}.get(action)
+                        result = cross_verify(raw, raw, formula=check["formula"], exact_mass=check["exact_mass"], hrms=check.get("hrms"),
+                                              abbreviations=state["ml"].get("abbreviations"))
+                        if result["status"] != "cross_verified_exact":
+                            raise ValueError("无效 SMILES 或违反原文分子式、质量约束")
+                        graph["check"] = {**check, "status": "human_resolved", "smiles": result["smiles"],
+                                          "resolution_action": action, "resolution_input": raw}
+                        state["resolutions"][conflict_id] = graph["check"]
+                    from ..downloads.store import now
+                    state["audit"].append({"time": now(), "conflict_id": conflict_id, "reaction_id": job["reaction_id"],
+                                           "action": action, "note": note, "before": check, "after": graph["check"]})
+                    # Snapshot & persist validated tier filters BEFORE compile_state() invalidates old summary.json files.
+                    existing_tiers, tier_exports = _apply_tier_snapshot(root, state)
+                    result = compile_state(state, root, mapper or backend(state["ml"]))
+                    for tier in existing_tiers:
+                        tier_cfg = tier_exports.get(tier)
+                        if tier_cfg is not None:
+                            export(root, tier_cfg, papers, tier)
+                    return result
+            raise ValueError("该分歧不存在或已经处理")
+    except BlockingIOError as exc:
+        raise updater.UpdateBlockedError("当前任务正在执行提取或编译，请等待完成后再裁决") from exc
 
 
 def export_settings(cfg):
-    from ..export_editpredict import DEFAULT_ALLOWED_PRIMARY_CLASSES
+    from ..export_editpredict import resolve_allowed_classes
     settings = {k: cfg[k] for k in ("parquet", "drug_edit_kg") if k in cfg}
-    if "allowed_primary_classes" in cfg and cfg["allowed_primary_classes"] is not None:
-        norm = normalize_allowed_classes(cfg["allowed_primary_classes"])
-        settings["allowed_primary_classes"] = [] if norm is None else list(norm)
-    else:
-        settings["allowed_primary_classes"] = list(DEFAULT_ALLOWED_PRIMARY_CLASSES)
+    resolved = resolve_allowed_classes(cfg)
+    settings["allowed_primary_classes"] = [] if resolved is None else list(resolved)
+    if resolved is None:
+        settings["allowed_primary_classes_unfiltered"] = True
     if cfg.get("reviewed_records"):
         settings["reviewed_records"] = str(Path(cfg["reviewed_records"]).resolve())
     return settings

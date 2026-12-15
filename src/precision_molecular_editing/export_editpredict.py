@@ -62,6 +62,24 @@ def normalize_allowed_classes(raw, *, default_if_none=False):
     return items or None
 
 
+def resolve_allowed_classes(cfg):
+    """Shared class-filter policy across CLI, workbench API, and auto-re-exports.
+
+    Default is skeletal_editing. An empty list only disables filtering when accompanied
+    by allowed_primary_classes_unfiltered=True (explicit opt-out), so legacy v0.3.0
+    configs that saved allowed_primary_classes=[] as their default cannot silently
+    leak oxidation or other off-target reactions.
+    """
+    if "allowed_primary_classes" not in cfg or cfg.get("allowed_primary_classes") is None:
+        return list(DEFAULT_ALLOWED_PRIMARY_CLASSES)
+    norm = normalize_allowed_classes(cfg.get("allowed_primary_classes"))
+    if norm is None:
+        if cfg.get("allowed_primary_classes_unfiltered") is True:
+            return None
+        return list(DEFAULT_ALLOWED_PRIMARY_CLASSES)
+    return norm
+
+
 def admission(row, tier, *, allowed_primary_classes=None):
     if tier not in ("cross-verified", "human-reviewed"):
         raise ValueError("unknown tier")
@@ -117,10 +135,7 @@ def export(root, cfg, papers, tier="cross-verified"):
     if tier == "human-reviewed":
         review_path = cfg.get("reviewed_records") or root/"reviewed_records.jsonl"
         reviewed = {r["reaction_id"]: r for r in iter_jsonl(Path(review_path))}
-    if "allowed_primary_classes" not in cfg or cfg.get("allowed_primary_classes") is None:
-        allowed_classes = list(DEFAULT_ALLOWED_PRIMARY_CLASSES)
-    else:
-        allowed_classes = normalize_allowed_classes(cfg.get("allowed_primary_classes"))
+    allowed_classes = resolve_allowed_classes(cfg)
     eligible = {p["id"]: p for p in papers}
     accepted, exclusions = [], []
     for row in iter_jsonl(root/"annotations.jsonl"):

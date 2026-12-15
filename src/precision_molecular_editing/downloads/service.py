@@ -190,14 +190,17 @@ class Service:
         self.store.update_job(jid, "queued")
 
     def run(self, jid):
+        from .. import updater
+        from . import config as dl_config
         directory = self.store.root / "jobs" / jid
         directory.mkdir(parents=True, exist_ok=True)
-        with (directory / "worker.lock").open("a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return {"id": jid, "status": "already_running"}
-            return self._run(jid, directory)
+        with updater.operation_lock(dl_config.PROJECT):
+            with (directory / "worker.lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return {"id": jid, "status": "already_running"}
+                return self._run(jid, directory)
 
     def _run(self, jid, directory):
         cfg = self.store.job(jid)["config"]

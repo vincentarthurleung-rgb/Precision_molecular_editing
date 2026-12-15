@@ -42,6 +42,7 @@ class UpdateBlockedError(RuntimeError):
 _LIFECYCLE_LOCK = threading.RLock()
 _ACTIVE_UPDATE_ROOTS: set[str] = set()
 _RESTARTING_ROOTS: set[str] = set()
+_RESTART_LOCK_HANDLES: dict[str, object] = {}
 
 
 def mark_restarting(root: Path | None = None) -> None:
@@ -54,6 +55,45 @@ def clear_restarting(root: Path | None = None) -> None:
     resolved = str(Path(root or PROJECT).resolve())
     with _LIFECYCLE_LOCK:
         _RESTARTING_ROOTS.discard(resolved)
+        handle = _RESTART_LOCK_HANDLES.pop(resolved, None)
+    if handle is not None:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        except Exception:
+            pass
+        try:
+            handle.close()
+        except Exception:
+            pass
+
+
+def acquire_restart_lock(root: Path | None = None, *, service=None, workbench=None, keep_locked: bool = True) -> None:
+    """Acquire exclusive project lock before accepting a restart so CLI processes are detected and blocked."""
+    resolved = str(Path(root or PROJECT).resolve())
+    lock_path = _lock_path(Path(resolved))
+    handle = lock_path.open("a+")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        handle.close()
+        raise UpdateBlockedError("当前有正在运行的更新、下载或独立 CLI 提取任务，请等待完成后再重启") from exc
+    try:
+        with _LIFECYCLE_LOCK:
+            if resolved in _ACTIVE_UPDATE_ROOTS:
+                raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再重启")
+            if resolved in _RESTARTING_ROOTS:
+                raise UpdateBlockedError("系统正在重启，请勿重复操作")
+            ensure_no_running_jobs(service, workbench)
+            if keep_locked:
+                _RESTARTING_ROOTS.add(resolved)
+                _RESTART_LOCK_HANDLES[resolved] = handle
+                handle = None
+    finally:
+        if handle is not None:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+            finally:
+                handle.close()
 
 
 def _lock_path(root: Path | None = None) -> Path:

@@ -345,3 +345,105 @@ def test_oa_duplicate_links_across_sources_mark_all_finding_sources_ok():
     links, _, _, statuses = discovery.enrich_oa_links("10.1038/test", SameLinkNet())
     assert len(links) == 1
     assert statuses == {"openalex": "ok", "unpaywall": "ok", "europepmc": "ok", "semanticscholar": "ok"}
+
+
+def test_shared_filter_policy_tightens_legacy_cli_empty_list():
+    from precision_molecular_editing.export_editpredict import resolve_allowed_classes
+    assert resolve_allowed_classes({}) == ["skeletal_editing"]
+    assert resolve_allowed_classes({"allowed_primary_classes": []}) == ["skeletal_editing"]
+    assert resolve_allowed_classes({"allowed_primary_classes": ["halogenation"]}) == ["halogenation"]
+    assert resolve_allowed_classes({"allowed_primary_classes": [], "allowed_primary_classes_unfiltered": True}) is None
+
+
+def test_restart_blocks_when_external_cli_holds_shared_lock_and_reverse(tmp_path, monkeypatch):
+    import subprocess, sys, time
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setenv("PME_DESKTOP_MODE", "1")
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion="0.3.6"\n', encoding="utf-8")
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env"}', encoding="utf-8")
+
+    app = create_app(cfg_path)
+    client = TestClient(app)
+
+    # 1. Separate Python process holds LOCK_SH on work/update.lock (simulating CLI extraction/download)
+    lock_file = tmp_path / "work/update.lock"
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         f"import fcntl, sys, time; f=open({str(lock_file)!r}, 'a+'); fcntl.flock(f, fcntl.LOCK_SH|fcntl.LOCK_NB); print('LOCKED', flush=True); time.sleep(30)"],
+        stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "LOCKED"
+        assert client.post("/api/system/restart").status_code == 409
+    finally:
+        holder.terminate()
+        holder.wait(timeout=5)
+
+    # 2. Reverse: desktop restart accepted -> holds LOCK_EX -> separate process cannot acquire LOCK_SH
+    class FakeTimer:
+        def __init__(self, delay, fn): pass
+        def start(self): pass
+    monkeypatch.setattr("threading.Timer", FakeTimer)
+    try:
+        assert client.post("/api/system/restart").status_code == 200
+        probe = subprocess.run(
+            [sys.executable, "-c",
+             f"import fcntl, sys; f=open({str(lock_file)!r}, 'a+'); fcntl.flock(f, fcntl.LOCK_SH|fcntl.LOCK_NB)"],
+            capture_output=True, text=True,
+        )
+        assert probe.returncode != 0
+    finally:
+        updater.clear_restarting(tmp_path)
+
+
+def test_cli_download_run_blocked_during_update_without_creating_job(tmp_path, monkeypatch):
+    from precision_molecular_editing import cli
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env","mode":"papers","inputs":["10.1038/test"]}', encoding="utf-8")
+
+    import sys
+    monkeypatch.setattr(sys, "argv", ["pme", "--config", str(cfg_path), "download-run"])
+    with updater._update_lock(tmp_path):
+        with pytest.raises(SystemExit) as exc:
+            cli.main()
+        assert exc.value.code != 0
+    # Ensure no job row was persisted while update lock was held
+    svc = Service(dl_config.load(cfg_path))
+    assert svc.store.query("SELECT id FROM jobs") == []
+
+
+def test_v2_concurrent_export_returns_409_immediately_without_deadlock(tmp_path, monkeypatch):
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env"}', encoding="utf-8")
+
+    app = create_app(cfg_path)
+    client = TestClient(app)
+    jid = app.state.service.create(inputs=["10.1038/s41467-025-62547-7"], mode="papers")
+    v2_root = app.state.workbench.root(jid)
+    v2_root.mkdir(parents=True, exist_ok=True)
+    (v2_root.parent / "eligible-manifest.json").write_text(
+        json.dumps({"papers": [{"id": "p1", "doi": "10.1038/test", "triage": {"status": "eligible_for_extraction"}, "assets": []}]}),
+        encoding="utf-8",
+    )
+    (v2_root / "state.json").write_text(json.dumps({"manifest_hash": "x", "compiled_hashes": {}, "jobs": []}), encoding="utf-8")
+
+    # Hold job-level v2.lock (simulating an active V2 rerun worker): concurrent export/review/resolve must immediately return 409.
+    with v2_pipeline.locked(v2_root):
+        assert client.post(f"/api/v2/jobs/{jid}/export", json={"tier": "cross-verified"}).status_code == 409
+        assert client.post(f"/api/v2/jobs/{jid}/records/r1/review", json={"decision": "reject"}).status_code == 409
+        assert client.post(f"/api/v2/conflicts/{jid}/c1/resolve", json={"action": "exclude"}).status_code == 409

@@ -80,14 +80,17 @@ def main():
         if args.command == "download-dry-run":
             result = preview(cfg)
         else:
+            from . import updater
+            from .downloads import config as dl_config
             service = Service(cfg)
             try:
-                jid = service.create()
-            except ValueError as exc:
+                with updater.operation_lock(dl_config.PROJECT):
+                    jid = service.create()
+                    if service.store.job(jid)["control"]:
+                        service.control(jid, "resume")
+                    result = service.run(jid)
+            except (ValueError, updater.UpdateBlockedError) as exc:
                 parser.error(str(exc))
-            if service.store.job(jid)["control"]:
-                service.control(jid, "resume")
-            result = service.run(jid)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if args.command == "download-dry-run" or result.get("status") in ("complete", "awaiting_selection") else 2
     if args.command.startswith("workflow-"):

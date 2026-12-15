@@ -463,6 +463,14 @@ async function refreshJobs(){
  }catch(e){toast(e.message)}
 }
 $('#refresh').onclick=refreshJobs;
+const ATTENTION_PAPER_STATUSES=new Set(['failed','partial','waiting_model','unavailable','blocked','needs_review','budget_stopped','batch_limit','gate_pending']);
+function paperNeedsAction(p){
+ const st=p.data.triage?.status||'';
+ if(['pre_borderline','post_borderline'].includes(st))return true;
+ if(ATTENTION_PAPER_STATUSES.has(p.status))return true;
+ if(p.assets?.some(a=>a.data?.identity?.status==='conflict'))return true;
+ return false;
+}
 function explainPaper(p){
  const t=p.data.triage||p.data.pre_triage||{};
  const st=t.status||'';
@@ -473,6 +481,10 @@ function explainPaper(p){
  if(st==='eligible_for_extraction')return '已通过门禁，可进入 V2 提取。';
  if(['pre_rejected','post_rejected','human_rejected'].includes(st))return '已拦截：'+(t.reason||'不符合目标筛选规则。');
  if(st==='already_collected')return '已去重：'+(t.reason||'本地或参考库已存在相同文献。');
+ if(p.status==='failed')return '下载或处理失败：可点击上方「继续／重试」重跑，或手动导入正文与 SI。';
+ if(p.status==='waiting_model')return '等待模型配置：请在设置页启用筛选模型并检查 .env 密钥后点击「继续／重试」。';
+ if(p.status==='budget_stopped')return '已达模型调用预算上限：可在设置页调高预算后点击「继续／重试」。';
+ if(p.status==='batch_limit')return '已达本批论文上限：可提高每批上限后继续。';
  if(p.data.blocked_steps?.length){
   const b=p.data.blocked_steps[0];
   const map={captcha:'触发验证码（需人工验证）',login_required:'需要机构或出版社登录',rate_limited:'来源限流',access_restricted:'付费墙或访问受限'};
@@ -480,7 +492,9 @@ function explainPaper(p){
   return '下载受阻：'+(map[b.reason]||b.reason)+host+'，可打开浏览器处理或手动导入 PDF。';
  }
  if(p.status==='complete')return '正文与 SI 均已下载并核对通过。';
- if(p.status==='partial')return '仅获取到部分文件（缺少正文或 SI），可手动补导。';
+ if(p.status==='partial')return '仅获取到部分文件（缺少正文或 SI），请补导缺失文件或启用图书馆兜底后重试。';
+ if(p.status==='unavailable')return '公开来源未找到可下载全文，请启用石河子大学图书馆兜底或手动导入 PDF。';
+ if(p.status==='needs_review')return '已下载文件待人工核对身份，请确认文件或重新导入。';
  return '';
 }
 function paperRows(papers,selectable=false){
@@ -497,6 +511,10 @@ function buildDiagnostics(d){
  const preB=ps.filter(p=>p.data.triage?.status==='pre_borderline');
  const postB=ps.filter(p=>p.data.triage?.status==='post_borderline');
  const conflicts=ps.filter(p=>p.assets?.some(a=>a.data?.identity?.status==='conflict'));
+ const failed=ps.filter(p=>p.status==='failed');
+ const waitingModel=ps.filter(p=>p.status==='waiting_model'||p.status==='budget_stopped');
+ const partial=ps.filter(p=>p.status==='partial');
+ const unavailable=ps.filter(p=>p.status==='unavailable');
  const blocked=ps.filter(p=>p.status==='blocked'||(p.data.blocked_steps?.length&&p.data.paper_status!=='verified'));
  const eligible=ps.filter(p=>p.data.triage?.status==='eligible_for_extraction');
  const items=[];
@@ -512,8 +530,20 @@ function buildDiagnostics(d){
   if(postB.length)parts.push(postB.length+' 篇需在下载后确认正文/SI 与实验产率');
   items.push({cls:'warn',title:'需要人工审核：共 '+(preB.length+postB.length)+' 篇边界文献',desc:parts.join('；')+'。审核放行后即可继续下载或进入提取。',btn:'<button class="primary" data-go="review">前往边界文献审核 →</button>'});
  }
+ if(failed.length){
+  items.push({cls:'bad',title:'有 '+failed.length+' 篇论文下载或处理失败',desc:'网络超时、解析异常或来源错误导致失败，可点击右侧重试，或在下方明细中手动导入正文与 SI。',btn:'<button data-action="resume">继续／重试</button>'});
+ }
+ if(waitingModel.length){
+  items.push({cls:'warn',title:'有 '+waitingModel.length+' 篇论文等待模型配置或预算',desc:'请前往设置页确认已启用筛选模型、配置对应 .env 密钥且预算充足，然后点击「继续／重试」。',btn:'<button data-go="settings">去配置模型</button> <button data-action="resume">继续／重试</button>'});
+ }
  if(conflicts.length){
   items.push({cls:'bad',title:'拦截了 '+conflicts.length+' 篇身份冲突文件',desc:'下载到的 PDF 前两页 DOI 与目标论文不符（通常为同页推荐文章），系统已自动拦截防污染；请手动导入正确 PDF。',btn:''});
+ }
+ if(partial.length){
+  items.push({cls:'warn',title:'有 '+partial.length+' 篇论文仅部分完成（缺少正文或 SI）',desc:'已获取部分文件，请在下方明细中补导缺失的正文或 SI，或启用机构图书馆兜底后重试。',btn:'<button data-go="settings">去配置图书馆</button> <button data-action="resume">重试补全</button>'});
+ }
+ if(unavailable.length){
+  items.push({cls:'warn',title:'有 '+unavailable.length+' 篇论文在公开来源未找到全文',desc:'建议在设置页启用「石河子大学图书馆（CARSI）」兜底后重试，或在下方手动导入 PDF。',btn:'<button data-go="settings">去配置图书馆</button>'});
  }
  if(blocked.length){
   const firstUrl=blocked.find(p=>p.data.blocked_steps?.length)?.data.blocked_steps[0]?.url||'';
@@ -524,6 +554,7 @@ function buildDiagnostics(d){
  }
  if(!items.length){
   if(['running','queued'].includes(d.status))items.push({cls:'',title:'任务正在后台执行中',desc:'系统正在自动检索、下载与核对文献身份，页面会自动刷新进度。',btn:''});
+  else if(d.status==='needs_attention'||ps.some(paperNeedsAction))items.push({cls:'warn',title:'任务存在待处理论文',desc:'请查看下方「需处理 / 待审核」列表确认各篇论文状态。',btn:'<button data-action="resume">继续／重试</button>'});
   else items.push({cls:'good',title:'当前没有待处理问题',desc:'所有候选论文均已完成处理或按规则拦截。',btn:''});
  }
  return '<div class="diag-list">'+items.map(it=>`<div class="diag-item ${it.cls?'is-'+it.cls:''}"><div><strong>${esc(it.title)}</strong><p>${esc(it.desc)}</p></div><div class="actions">${it.btn}</div></div>`).join('')+'</div>';
@@ -535,8 +566,8 @@ async function showJob(id){
  let select=d.status==='awaiting_selection';
  let u=d.usage||{};
  const ps=d.papers||[];
- const needAction=p=>{const st=p.data.triage?.status||'';return ['pre_borderline','post_borderline'].includes(st)||p.status==='blocked'||p.status==='needs_review'||p.assets?.some(a=>a.data?.identity?.status==='conflict')};
- const passed=p=>p.data.triage?.status==='eligible_for_extraction'||p.status==='complete';
+ const needAction=paperNeedsAction;
+ const passed=p=>p.data.triage?.status==='eligible_for_extraction'||(!d.triage?.enabled&&p.status==='complete');
  const rejected=p=>['pre_rejected','post_rejected','human_rejected','already_collected'].includes(p.data.triage?.status||'');
  const counts={all:ps.length,action:ps.filter(needAction).length,passed:ps.filter(passed).length,rejected:ps.filter(rejected).length};
  const filtered=jobPaperFilter==='action'?ps.filter(needAction):jobPaperFilter==='passed'?ps.filter(passed):jobPaperFilter==='rejected'?ps.filter(rejected):ps;

@@ -316,7 +316,7 @@ def create_app(config_path):
 
     @app.post("/api/v2/jobs/{jid}/dry-run")
     def v2_preview(jid: str):
-        with updater.task_admission_lock(PROJECT):
+        with updater.operation_lock(PROJECT):
             return workbench.dry_run(jid)
 
     @app.post("/api/v2/jobs/{jid}/run")
@@ -343,12 +343,12 @@ def create_app(config_path):
 
     @app.post("/api/v2/jobs/{jid}/records/{rid}/review")
     def review(jid: str, rid: str, body: dict):
-        with updater.task_admission_lock(PROJECT):
+        with updater.operation_lock(PROJECT):
             return workbench.review_record(jid, rid, body)
 
     @app.post("/api/v2/jobs/{jid}/export")
     def dataset(jid: str, body: dict):
-        with updater.task_admission_lock(PROJECT):
+        with updater.operation_lock(PROJECT):
             return workbench.export(jid, body)
 
     @app.get("/api/v2/jobs/{jid}/download/{tier}/{artifact}")
@@ -405,7 +405,7 @@ def create_app(config_path):
         if action == "manual" and (not isinstance(smiles, str) or not 0 < len(smiles) <= 2000):
             raise ValueError("请输入修正后的 SMILES")
         try:
-            with updater.task_admission_lock(PROJECT):
+            with updater.operation_lock(PROJECT):
                 return resolve(conflict_root(jid), cid, action, smiles, note)
         except updater.UpdateBlockedError:
             raise
@@ -438,19 +438,17 @@ def create_app(config_path):
         from ..updater import UpdateBlockedError, ensure_no_running_jobs
         if gate.host is not None:
             raise HTTPException(403, "远程模式不允许通过网页重启后端")
+        desktop_mode = os.environ.get("PME_DESKTOP_MODE") == "1"
         try:
-            with updater._LIFECYCLE_LOCK:
-                updater.assert_no_update_running(PROJECT)
-                ensure_no_running_jobs(service, workbench)
-                if os.environ.get("PME_DESKTOP_MODE") == "1":
-                    updater.mark_restarting(PROJECT)
-                    marker = PROJECT / "work" / RESTART_MARKER
-                    marker.parent.mkdir(parents=True, exist_ok=True)
-                    marker.write_text("1", encoding="utf-8")
-                    threading.Timer(0.25, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
-                    return {"restarting": True, "mode": "desktop_managed", "boot_id": boot_id}
+            updater.acquire_restart_lock(PROJECT, service=service, workbench=workbench, keep_locked=desktop_mode)
         except UpdateBlockedError as exc:
             raise HTTPException(409, str(exc)) from exc
+        if desktop_mode:
+            marker = PROJECT / "work" / RESTART_MARKER
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("1", encoding="utf-8")
+            threading.Timer(0.25, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
+            return {"restarting": True, "mode": "desktop_managed", "boot_id": boot_id}
         return {"restarting": False, "mode": "manual", "note": "请关闭并重新运行启动命令以加载新版本"}
 
     return app
