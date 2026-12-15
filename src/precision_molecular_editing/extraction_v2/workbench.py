@@ -15,6 +15,13 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 import httpx
 
+from .._vendor.client_factory import (
+    ALL_SECRET_ENV_KEYS,
+    PROVIDER_PRESETS,
+    list_provider_presets,
+    provider_key_status,
+    validate_api_base,
+)
 from .._vendor.io import atomic_write_json, atomic_write_jsonl, iter_jsonl
 from ..downloads.store import now
 from ..export_editpredict import admission, invalidate
@@ -25,7 +32,7 @@ from . import layout, pipeline
 TIERS = ("cross-verified", "human-reviewed")
 FILES = {"dataset_jsonl": "editpredict_dataset.jsonl", "dataset_parquet": "editpredict_dataset.parquet",
          "summary_json": "summary.json", "excluded_jsonl": "excluded.jsonl"}
-MODEL_FIELDS = {"enabled", "model", "max_calls", "max_total_tokens", "vision_endpoint", "vision_model"}
+MODEL_FIELDS = {"enabled", "provider", "api_base", "model", "max_calls", "max_total_tokens", "vision_endpoint", "vision_model"}
 FIELDS = {"model", "device", "molscribe_checkpoint", "ml_service_url", "ml_port", "drug_edit_kg", "parquet"}
 
 
@@ -51,6 +58,11 @@ def validate(settings, project):
             raise ValueError("端口或预算范围无效")
     if settings["device"] not in ("auto", "cpu", "cuda:0"):
         raise ValueError("设备选项无效")
+    provider = (model.get("provider") or "deepseek")
+    if not isinstance(provider, str) or provider.strip().casefold() not in PROVIDER_PRESETS:
+        raise ValueError("V2 文本模型服务商无效")
+    model["provider"] = provider.strip().casefold()
+    model["api_base"] = validate_api_base(model.get("api_base"))
     for value in (model["model"], model["vision_model"], model["vision_endpoint"],
                   settings["ml_service_url"], settings["molscribe_checkpoint"]):
         if value is not None and (not isinstance(value, str) or not value.strip() or len(value) > 1024
@@ -142,7 +154,7 @@ class V2WorkbenchService:
     def settings(self, changes=None):
         cfg = self.configuration(changes)
         public = {k: cfg[k] for k in FIELDS}
-        public["model"] = {k: cfg["model"][k] for k in MODEL_FIELDS}
+        public["model"] = {k: cfg["model"].get(k) for k in MODEL_FIELDS}
         if cfg["ml_service_url"]:
             try:
                 with httpx.Client(timeout=1, trust_env=False) as client:
@@ -153,7 +165,11 @@ class V2WorkbenchService:
         else:
             ready = (self.project/(cfg["molscribe_checkpoint"] or "")).is_file() and all(
                 find_spec(pkg) for pkg in ("torch", "molscribe", "rxnmapper"))
+        ks = provider_key_status(cfg["model"].get("provider", "deepseek"), cfg["model"].get("api_base"))
         return dict(public, deepseek_key_configured=bool(os.getenv("DEEPSEEK_API_KEY")),
+                    text_key_configured=ks["configured"],
+                    text_provider_label=ks["label"],
+                    text_provider_local_no_key=ks["local_no_key_ok"],
                     vision_key_configured=bool(os.getenv("V2_VISION_API_KEY")),
                     poppler_ok=all(shutil.which(x) for x in ("pdftotext", "pdftoppm")),
                     ml_ready=ready, parquet_ready=find_spec("pyarrow") is not None)
@@ -280,7 +296,7 @@ class V2WorkbenchService:
                 progress("done", status="completed", finished_at=now())
             except Exception as exc:
                 error = str(exc) if isinstance(exc, (ValueError, ImportError, RuntimeError)) else type(exc).__name__
-                for key in ("DEEPSEEK_API_KEY", "V2_VISION_API_KEY"):
+                for key in ALL_SECRET_ENV_KEYS:
                     if os.getenv(key):
                         error = error.replace(os.environ[key], "[已隐藏]")
                 progress("failed", status="failed", error=error[:500], finished_at=now())

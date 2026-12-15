@@ -107,7 +107,10 @@ def create_app(config_path):
     @app.get("/api/settings")
     def settings():
         agent = Agent(Path(cfg["root"]) / "status", service.cfg)
-        return {**public_settings(service.cfg), "api_key_configured": agent.configured(),
+        ks = agent.key_status()
+        return {**public_settings(service.cfg), "api_key_configured": ks["configured"],
+                "provider_label": ks["label"],
+                "provider_local_no_key": ks["local_no_key_ok"],
                 "api_key_source": "项目本地环境变量／.env", "data_root": cfg["root"]}
 
     @app.put("/api/settings")

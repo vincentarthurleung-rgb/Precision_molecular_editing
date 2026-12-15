@@ -49,8 +49,8 @@ class ModelRunner:
             load_env(PROJECT/".env")
         self.vision = VisionClient(settings) if any(t["images"] for t in tasks) else None
         if any(not t["images"] for t in tasks) and not build_json_client_from_config(
-                settings.get("provider"), settings.get("model")):
-            raise ValueError("未配置文本模型密钥")
+                settings.get("provider"), settings.get("model"), api_base=settings.get("api_base")):
+            raise ValueError("未配置所选文本模型服务商的密钥或接口地址")
         limits = {"max_calls": 10, "max_total_tokens": 30000, **settings}
         if any(type(limits[k]) is not int or limits[k] < 0 for k in ("max_calls", "max_total_tokens")):
             raise ValueError("模型预算必须为非负整数")

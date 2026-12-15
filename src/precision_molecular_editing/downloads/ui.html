@@ -111,9 +111,12 @@
 <div class="split">
  <div>
   <label class="checkbox"><input type="checkbox" id="v-enabled">启用提取模型</label>
-  <label>DeepSeek 文本模型<input type="text" id="v-model" placeholder="使用项目默认模型"></label>
+  <label>文本模型服务商<select id="v-provider"><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option><option value="siliconflow">硅基流动 (SiliconFlow)</option><option value="custom">自定义 OpenAI 兼容 / 中转站</option></select></label>
+  <label>文本模型 API 地址（默认留空，中转站必填）<input type="text" id="v-api-base" placeholder="留空使用所选服务商默认地址，可填 https://.../v1"></label>
+  <label>文本模型名称（可自选或手动输入）<input type="text" id="v-model" list="v-model-list" placeholder="选择或输入模型 ID"></label>
+  <datalist id="v-model-list"></datalist>
   <label>视觉模型端点<input type="text" id="v-endpoint" placeholder="完整的 Chat Completions 地址"></label>
-  <label>视觉模型名称<input type="text" id="v-vision"></label>
+  <label>视觉模型名称<input type="text" id="v-vision" placeholder="如 gpt-4o / gemini-2.5-flash / Qwen2.5-VL"></label>
   <div class="split"><label>调用上限<input type="number" min="0" id="v-calls"></label><label>Token 上限<input type="number" min="0" id="v-tokens"></label></div>
  </div>
  <div>
@@ -124,7 +127,7 @@
   <div class="actions"><label class="checkbox"><input type="checkbox" id="v-kg">默认导出 KG</label><label class="checkbox"><input type="checkbox" id="v-parquet">默认导出 Parquet</label></div>
  </div>
 </div>
-</div><div class="grid"><div class="card"><h2>下载与浏览器</h2><div class="field"><label for="source-order">公开来源尝试顺序</label><select id="source-order"><option value="publisher">OA 学术引擎 + 出版社 → Google Scholar → 非 OA 备用来源（推荐）</option><option value="scholar">Google Scholar → OA 学术引擎 + 出版社 → 非 OA 备用来源</option></select></div><div class="field"><label class="checkbox"><input type="checkbox" id="fallback-enabled">启用备用来源</label><input id="fallback-url" type="text" placeholder="https://sci-hub.st"><input id="fallback-mirrors" type="text" style="margin-top:8px" placeholder="备用镜像域名（选填，逗号分隔，如 https://sci-hub.ru, https://sci-hub.se）"></div><div class="field"><label for="proxy">HTTP(S) 代理（可留空）</label><input id="proxy" type="text" placeholder="http://proxy.example:port"><p class="hint">浏览器与HTTP使用同一代理配置；界面不接收内嵌账号密码。</p></div><div class="field"><label class="checkbox"><input type="checkbox" id="fake-ip">兼容代理 Fake-IP DNS（198.18.0.0/15）</label><p class="hint">仅用于当前代理网络；本机及内网地址仍被拒绝。</p></div><div class="split"><div class="field"><label for="max-papers">每批论文上限</label><input type="number" id="max-papers" min="1" max="100"></div><div class="field"><label for="max-results">检索候选上限</label><input type="number" id="max-results" min="1" max="100"></div></div></div><div class="card"><h2>DeepSeek 与预算</h2><div id="key-status" class="notice"></div><div class="field"><label class="checkbox"><input type="checkbox" id="agent-enabled">启用 DeepSeek 下载 Agent</label><p class="hint">仅发送检索任务与必要页面快照；不发送密钥或其他项目文件。</p></div><div class="field"><label for="model">模型名称</label><input id="model" type="text"></div><div class="split"><div class="field"><label for="max-calls">每批模型调用上限</label><input type="number" id="max-calls" min="0"></div><div class="field"><label for="max-tokens">每批 token 上限</label><input type="number" id="max-tokens" min="0"></div></div><p class="hint">达到预算保存进度。设置应用于新任务及手动继续的任务；不会自动开始调用。</p><button class="primary" id="save-settings">保存设置</button></div></div></section>
+</div><div class="grid"><div class="card"><h2>下载与浏览器</h2><div class="field"><label for="source-order">公开来源尝试顺序</label><select id="source-order"><option value="publisher">OA 学术引擎 + 出版社 → Google Scholar → 非 OA 备用来源（推荐）</option><option value="scholar">Google Scholar → OA 学术引擎 + 出版社 → 非 OA 备用来源</option></select></div><div class="field"><label class="checkbox"><input type="checkbox" id="fallback-enabled">启用备用来源</label><input id="fallback-url" type="text" placeholder="https://sci-hub.st"><input id="fallback-mirrors" type="text" style="margin-top:8px" placeholder="备用镜像域名（选填，逗号分隔，如 https://sci-hub.ru, https://sci-hub.se）"></div><div class="field"><label for="proxy">HTTP(S) 代理（可留空）</label><input id="proxy" type="text" placeholder="http://proxy.example:port"><p class="hint">浏览器与HTTP使用同一代理配置；界面不接收内嵌账号密码。</p></div><div class="field"><label class="checkbox"><input type="checkbox" id="fake-ip">兼容代理 Fake-IP DNS（198.18.0.0/15）</label><p class="hint">仅用于当前代理网络；本机及内网地址仍被拒绝。</p></div><div class="split"><div class="field"><label for="max-papers">每批论文上限</label><input type="number" id="max-papers" min="1" max="100"></div><div class="field"><label for="max-results">检索候选上限</label><input type="number" id="max-results" min="1" max="100"></div></div></div><div class="card"><h2>下载筛选模型与预算</h2><div id="key-status" class="notice"></div><div class="field"><label class="checkbox"><input type="checkbox" id="agent-enabled">启用下载筛选 Agent</label><p class="hint">仅发送检索任务与必要页面快照；不发送密钥或其他项目文件。</p></div><div class="field"><label for="provider">模型服务商</label><select id="provider"><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option><option value="siliconflow">硅基流动 (SiliconFlow)</option><option value="custom">自定义 OpenAI 兼容 / 中转站</option></select></div><div class="field"><label for="api-base">API 地址（默认留空，中转站必填）</label><input id="api-base" type="text" placeholder="留空使用所选服务商默认地址，可填 https://.../v1"></div><div class="field"><label for="model">模型名称（可自选或手动输入）</label><input id="model" type="text" list="dl-model-list" placeholder="选择或输入模型 ID"><datalist id="dl-model-list"></datalist></div><div class="split"><div class="field"><label for="max-calls">每批模型调用上限</label><input type="number" id="max-calls" min="0"></div><div class="field"><label for="max-tokens">每批 token 上限</label><input type="number" id="max-tokens" min="0"></div></div><p class="hint">达到预算保存进度。设置应用于新任务及手动继续的任务；不会自动开始调用。</p><button class="primary" id="save-settings">保存设置</button></div></div></section>
 <div class="footnote">PRECISION MOLECULAR EDITING　 /　 本地科研工作台 · 来源可追溯</div></main><div id="toast" role="status"></div>
 <script>
 let mode='papers',activeJob=null,currentView='new',settings={},polling=false;
@@ -193,8 +196,59 @@ const refreshReview=safely(async()=>{
 });
 $('#refresh-review').onclick=refreshReview;
 async function refreshLibrary(){try{let ps=await api('/api/library');$('#library-list').innerHTML=ps.length?paperRows(ps):'<div class="empty">文献库为空。完成下载或导入文件后会显示在这里。</div>';bindImports($('#library-list'))}catch(e){toast(e.message)}}
-async function loadSettings(){settings=await api('/api/settings');$('#source-order').value=settings.source_order[0];$('#fallback-enabled').checked=settings.fallback_enabled;$('#fallback-url').value=settings.fallback_url;$('#fallback-mirrors').value=(settings.fallback_mirrors||[]).join(', ');$('#proxy').value=settings.proxy;$('#fake-ip').checked=settings.allow_fake_ip_dns;$('#max-papers').value=settings.max_papers;$('#max-results').value=settings.max_results;$('#agent-enabled').checked=settings.agent_enabled;$('#model').value=settings.model;$('#max-calls').value=settings.max_calls;$('#max-tokens').value=settings.max_total_tokens;$('#key-status').textContent=settings.api_key_configured?'本地检测到API密钥。付费调用仍由下方开关控制。':'尚未配置API密钥。后续在项目 .env 中设置 DEEPSEEK_API_KEY；界面不显示或保存密钥。';$('#model-sidebar').textContent=settings.agent_enabled?(settings.api_key_configured?'DeepSeek Agent 已启用':'等待 DeepSeek 密钥'):'DeepSeek Agent 未启用'}
-$('#save-settings').onclick=safely(async()=>{let first=$('#source-order').value;let mirrors=$('#fallback-mirrors').value.split(/[,，\n]/).map(x=>x.trim()).filter(Boolean);let data={source_order:first==='scholar'?['scholar','publisher','fallback']:['publisher','scholar','fallback'],fallback_enabled:$('#fallback-enabled').checked,fallback_url:$('#fallback-url').value.trim(),fallback_mirrors:mirrors,proxy:$('#proxy').value.trim(),allow_fake_ip_dns:$('#fake-ip').checked,max_papers:+$('#max-papers').value,max_results:+$('#max-results').value,agent_enabled:$('#agent-enabled').checked,model:$('#model').value.trim(),max_calls:+$('#max-calls').value,max_total_tokens:+$('#max-tokens').value};await api('/api/settings',{method:'PUT',body:JSON.stringify(data)});toast('设置已保存');await loadSettings()});
+let providerPresets=[
+ {id:'deepseek',label:'DeepSeek',endpoint:'https://api.deepseek.com/v1/chat/completions',env_key:'DEEPSEEK_API_KEY',default_model:'deepseek-chat',suggested_models:['deepseek-chat','deepseek-reasoner','deepseek-flash']},
+ {id:'openai',label:'OpenAI',endpoint:'https://api.openai.com/v1/chat/completions',env_key:'OPENAI_API_KEY',default_model:'gpt-4o-mini',suggested_models:['gpt-4o-mini','gpt-4o','gpt-4.1-mini','gpt-4.1','o4-mini']},
+ {id:'gemini',label:'Google Gemini',endpoint:'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',env_key:'GEMINI_API_KEY',default_model:'gemini-2.5-flash',suggested_models:['gemini-2.5-flash','gemini-2.5-pro','gemini-2.0-flash']},
+ {id:'siliconflow',label:'硅基流动 (SiliconFlow)',endpoint:'https://api.siliconflow.cn/v1/chat/completions',env_key:'SILICONFLOW_API_KEY',default_model:'deepseek-ai/DeepSeek-V3',suggested_models:['deepseek-ai/DeepSeek-V3','deepseek-ai/DeepSeek-R1','Qwen/Qwen2.5-72B-Instruct','Qwen/Qwen3-32B']},
+ {id:'custom',label:'自定义 OpenAI 兼容 / 中转站',endpoint:'',env_key:'LLM_API_KEY',default_model:'',suggested_models:[]}
+];
+function presetOf(id){return providerPresets.find(p=>p.id===id)||providerPresets[0]||{id:'deepseek',label:'DeepSeek',endpoint:'',env_key:'DEEPSEEK_API_KEY',default_model:'',suggested_models:[]}}
+function syncProviderUI(providerId,baseInputId,modelInputId,listId,autoFillModel=false){
+ const p=presetOf(providerId);
+ const dl=$('#'+listId);
+ if(dl)dl.innerHTML=(p.suggested_models||[]).map(m=>'<option value="'+esc(m)+'"></option>').join('');
+ const base=$('#'+baseInputId);
+ if(base)base.placeholder=p.id==='custom'?'必填：中转站或本地服务地址，如 https://relay.example/v1 或 http://127.0.0.1:11434/v1':'默认：'+(p.endpoint||'')+'（留空即使用默认）';
+ const modelEl=$('#'+modelInputId);
+ if(autoFillModel&&modelEl){
+  const cur=modelEl.value.trim();
+  const known=providerPresets.flatMap(x=>x.suggested_models||[]);
+  if((!cur||known.includes(cur))&&p.default_model)modelEl.value=p.default_model;
+ }
+}
+async function loadSettings(){
+ settings=await api('/api/settings');
+ if(Array.isArray(settings.provider_presets)&&settings.provider_presets.length)providerPresets=settings.provider_presets;
+ $('#source-order').value=settings.source_order[0];
+ $('#fallback-enabled').checked=settings.fallback_enabled;
+ $('#fallback-url').value=settings.fallback_url;
+ $('#fallback-mirrors').value=(settings.fallback_mirrors||[]).join(', ');
+ $('#proxy').value=settings.proxy;
+ $('#fake-ip').checked=settings.allow_fake_ip_dns;
+ $('#max-papers').value=settings.max_papers;
+ $('#max-results').value=settings.max_results;
+ $('#agent-enabled').checked=settings.agent_enabled;
+ $('#provider').value=settings.provider||'deepseek';
+ $('#api-base').value=settings.api_base||'';
+ $('#model').value=settings.model||'';
+ $('#max-calls').value=settings.max_calls;
+ $('#max-tokens').value=settings.max_total_tokens;
+ syncProviderUI($('#provider').value,'api-base','model','dl-model-list',false);
+ const pLabel=settings.provider_label||presetOf($('#provider').value).label;
+ const envKey=settings.provider_env_key||presetOf($('#provider').value).env_key;
+ $('#key-status').textContent=settings.api_key_configured?(settings.provider_local_no_key?pLabel+'（本机地址免密钥）已就绪。付费调用仍由下方开关控制。':'本地已检测到 '+pLabel+' 密钥（'+envKey+'）。付费调用仍由下方开关控制。'):'尚未就绪：请在项目 .env 中配置 '+envKey+(($('#provider').value==='custom')?'，并在下方填写中转站 API 地址':'')+'；界面不显示或保存密钥。';
+ $('#model-sidebar').textContent=settings.agent_enabled?(settings.api_key_configured?pLabel+' Agent 已启用':'等待 '+pLabel+' 密钥'):'下载 Agent 未启用';
+}
+$('#provider').onchange=()=>syncProviderUI($('#provider').value,'api-base','model','dl-model-list',true);
+$('#save-settings').onclick=safely(async()=>{
+ let first=$('#source-order').value;
+ let mirrors=$('#fallback-mirrors').value.split(/[,，\n]/).map(x=>x.trim()).filter(Boolean);
+ let data={source_order:first==='scholar'?['scholar','publisher','fallback']:['publisher','scholar','fallback'],fallback_enabled:$('#fallback-enabled').checked,fallback_url:$('#fallback-url').value.trim(),fallback_mirrors:mirrors,proxy:$('#proxy').value.trim(),allow_fake_ip_dns:$('#fake-ip').checked,max_papers:+$('#max-papers').value,max_results:+$('#max-results').value,agent_enabled:$('#agent-enabled').checked,provider:$('#provider').value,api_base:$('#api-base').value.trim(),model:$('#model').value.trim(),max_calls:+$('#max-calls').value,max_total_tokens:+$('#max-tokens').value};
+ await api('/api/settings',{method:'PUT',body:JSON.stringify(data)});
+ toast('设置已保存');
+ await loadSettings();
+});
 async function refreshConflicts(){
  const list=$('#conflict-list'), id=batchId, rows=(await api('/api/v2/conflicts')).filter(r=>!id||r.job_id===id);
  if(currentView!=='conflicts'||id!==batchId)return;

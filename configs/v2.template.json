@@ -3,6 +3,7 @@
   "model": {
     "enabled": false,
     "provider": "deepseek",
+    "api_base": null,
     "model": null,
     "vision_endpoint": null,
     "vision_model": null,

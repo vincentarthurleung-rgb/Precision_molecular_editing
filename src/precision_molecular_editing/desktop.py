@@ -118,7 +118,7 @@ def _open_pywebview(url: str, title: str) -> bool:
 
 def _launch_chromium_app(chromium: str, url: str, profile_dir: Path) -> subprocess.Popen:
     profile_dir.mkdir(parents=True, exist_ok=True)
-    return subprocess.Popen([
+    cmd = [
         chromium,
         f"--app={url}",
         f"--user-data-dir={profile_dir}",
@@ -126,7 +126,11 @@ def _launch_chromium_app(chromium: str, url: str, profile_dir: Path) -> subproce
         "--new-window",
         "--no-first-run",
         "--no-default-browser-check",
-    ])
+    ]
+    scale = os.environ.get("PME_DEVICE_SCALE_FACTOR", "").strip()
+    if scale:
+        cmd.append(f"--force-device-scale-factor={scale}")
+    return subprocess.Popen(cmd)
 
 
 def run_desktop(config_path: str | Path, *, port: int | None = None, backend: str = "auto", project_root: Path | None = None) -> int:

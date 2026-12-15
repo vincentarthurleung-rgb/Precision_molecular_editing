@@ -238,16 +238,23 @@ $('#do-export').onclick=safely(async()=>{
 });
 async function loadV2Settings(settings){
  const s=settings||await api('/api/v2/settings');v2Settings=s;
+ if(Array.isArray(s.provider_presets)&&s.provider_presets.length)providerPresets=s.provider_presets;
  const m=s.model;
- for(const [id,value] of Object.entries({'v-model':m.model,'v-endpoint':m.vision_endpoint,'v-vision':m.vision_model,
+ for(const [id,value] of Object.entries({'v-provider':m.provider||'deepseek','v-api-base':m.api_base,'v-model':m.model,'v-endpoint':m.vision_endpoint,'v-vision':m.vision_model,
   'v-calls':m.max_calls,'v-tokens':m.max_total_tokens,device:s.device,checkpoint:s.molscribe_checkpoint,
   'ml-url':s.ml_service_url,'ml-port':s.ml_port}))$('#'+id).value=value??'';
  $('#v-enabled').checked=m.enabled;$('#v-kg').checked=s.drug_edit_kg;$('#v-parquet').checked=s.parquet;
- $('#ready').innerHTML=[['DeepSeek 密钥',s.deepseek_key_configured],['视觉密钥',s.vision_key_configured],['Poppler',s.poppler_ok],['ML',s.ml_ready],['Parquet',s.parquet_ready]].map(([label,ok])=>pill(label+(ok?' 已就绪':' 未就绪'),ok)).join('');
+ syncProviderUI($('#v-provider').value,'v-api-base','v-model','v-model-list',false);
+ const tLabel=s.text_provider_label||presetOf($('#v-provider').value).label;
+ const tEnv=presetOf($('#v-provider').value).env_key;
+ const tOk=s.text_key_configured??s.deepseek_key_configured;
+ const tPill=tOk?(tLabel+' 密钥 已就绪'):(tLabel+' 未就绪（.env: '+tEnv+'）');
+ $('#ready').innerHTML=[[tPill,tOk],['视觉密钥'+(s.vision_key_configured?' 已就绪':' 未就绪'),s.vision_key_configured],['Poppler'+(s.poppler_ok?' 已就绪':' 未就绪'),s.poppler_ok],['ML'+(s.ml_ready?' 已就绪':' 未就绪'),s.ml_ready],['Parquet'+(s.parquet_ready?' 已就绪':' 未就绪'),s.parquet_ready]].map(([label,ok])=>pill(label,ok)).join('');
 }
+$('#v-provider').onchange=()=>syncProviderUI($('#v-provider').value,'v-api-base','v-model','v-model-list',true);
 $('#save-v2').onclick=safely(async()=>{
  const value=id=>$('#'+id).value.trim()||null;
- const body={model:{enabled:$('#v-enabled').checked,model:value('v-model'),vision_endpoint:value('v-endpoint'),
+ const body={model:{enabled:$('#v-enabled').checked,provider:$('#v-provider').value,api_base:value('v-api-base'),model:value('v-model'),vision_endpoint:value('v-endpoint'),
   vision_model:value('v-vision'),max_calls:$('#v-calls').valueAsNumber,max_total_tokens:$('#v-tokens').valueAsNumber},
   device:value('device'),molscribe_checkpoint:value('checkpoint'),ml_service_url:value('ml-url'),ml_port:$('#ml-port').valueAsNumber,
   drug_edit_kg:$('#v-kg').checked,parquet:$('#v-parquet').checked};

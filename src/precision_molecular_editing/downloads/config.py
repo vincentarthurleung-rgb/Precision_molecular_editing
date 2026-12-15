@@ -6,11 +6,14 @@ from copy import deepcopy
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .._vendor.client_factory import PROVIDER_PRESETS, validate_api_base
+
 PROJECT = Path(os.environ.get("PME_PROJECT_ROOT", Path(__file__).resolve().parents[3])).resolve()
 DEFAULTS = {
     "root": "outputs/downloads", "env_file": ".env", "mode": "papers", "inputs": [],
     "topic": "", "max_papers": 5, "max_results": 20, "max_calls": 10,
-    "max_total_tokens": 30000, "model": "deepseek-flash", "max_output_tokens": 1200,
+    "max_total_tokens": 30000, "provider": "deepseek", "api_base": "",
+    "model": "deepseek-flash", "max_output_tokens": 1200,
     "source_order": ["publisher", "scholar", "fallback"],
     "fallback_url": "https://sci-hub.st", "fallback_mirrors": [], "fallback_enabled": True,
     "proxy": "", "timeout_seconds": 25, "max_file_mb": 100,
@@ -65,6 +68,14 @@ def validate(data):
     for key in ("agent_enabled", "fallback_enabled", "browser_headless", "allow_fake_ip_dns"):
         if type(cfg[key]) is not bool:
             raise ValueError(f"{key} 必须为布尔值")
+    if not isinstance(cfg["provider"], str) or cfg["provider"].strip().casefold() not in PROVIDER_PRESETS:
+        raise ValueError("不支持的模型服务商：" + str(cfg["provider"]))
+    cfg["provider"] = cfg["provider"].strip().casefold()
+    if cfg["api_base"] is None:
+        cfg["api_base"] = ""
+    if not isinstance(cfg["api_base"], str):
+        raise ValueError("API 地址必须为文本")
+    cfg["api_base"] = validate_api_base(cfg["api_base"]) or ""
     if not isinstance(cfg["model"], str) or not cfg["model"].strip() or len(cfg["model"]) > 200:
         raise ValueError("模型名称不能为空，且不能超过200字符")
     for k, hi in {"max_papers": 100, "max_results": 100, "max_calls": 1000,

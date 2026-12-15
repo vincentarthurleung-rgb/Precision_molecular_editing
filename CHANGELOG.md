@@ -2,6 +2,19 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.2.0] - 2026-12-15
+
+### 新增（Added）
+- **多厂商 OpenAI 兼容模型接入与自由选型**：
+  - 文本模型客户端工厂升级为通用 OpenAI Chat Completions 兼容协议，内置 **DeepSeek**、**OpenAI**、**Google Gemini**、**硅基流动（SiliconFlow）** 以及 **自定义 OpenAI 兼容 / 中转站 / 本机服务（Ollama / vLLM）** 预设。
+  - 支持自由选择常用推荐模型或手动输入任意模型 ID；自定义 API 地址自动规范化（填 `https://.../v1` 或完整 `/chat/completions` 均可），并支持本机 `127.0.0.1` / `localhost` 免密钥调用。
+- **下载筛选 Agent 与 V2 文本抽取完全独立配置**：
+  - 设置页「V2 提取与推理」与「下载筛选模型与预算」分别提供独立的服务商下拉、自定义 API 地址与模型选择器，互不覆盖。
+  - 界面动态提示当前所选服务商对应的 `.env` 密钥变量名（`DEEPSEEK_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` / `SILICONFLOW_API_KEY` / `LLM_API_KEY`）及就绪状态，密钥严格保留在本地 `.env` 且纳入异常脱敏范围。
+- **桌面窗口高分屏缩放选项**：支持通过 `PME_DEVICE_SCALE_FACTOR` 环境变量向 Chromium 应用窗口传入 `--force-device-scale-factor`。
+
+---
+
 ## [0.1.3] - 2026-12-15
 
 ### 修复（Fixed）

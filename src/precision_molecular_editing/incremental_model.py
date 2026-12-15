@@ -25,6 +25,7 @@ class IncrementalModel:
     def _request(self,node,*,client=None,preview=False):
         model=self.cfg['model'].get('model') or os.getenv('MODEL_NAME') or 'deepseek-flash'
         provider=self.cfg['model'].get('provider') or os.getenv('L1_PROVIDER','deepseek')
+        api_base=self.cfg['model'].get('api_base') or None
         # Provenance source-file hashes are in the receipt manifest. Semantic
         # identity uses ONLY exact selected text/image bytes + prompt/schema/model.
         # A changed PDF can reuse an unaffected page only after local selection
@@ -59,7 +60,7 @@ class IncrementalModel:
             attempt={'node':node['id'],'stage':node['stage'],'key':key,'status':'intent','reservation':upper,'source_provenance':node['source_provenance'],'usage':{}}
             self.ledger['attempts'].append(attempt);atomic_write_json(self.ledger_path,self.ledger);self.cache.intent(key,self.cfg['paper_key'],node['id']);self.dispatched+=1
             try:
-                if client is None:client=build_json_client_from_config(provider,model,max_retries=0,read_timeout_seconds=180)
+                if client is None:client=build_json_client_from_config(provider,model,api_base=api_base,max_retries=0,read_timeout_seconds=180)
                 if client is None:raise ValueError('authorized_client_unavailable')
                 result=client.extract_json_result(messages,max_tokens=node['max_output_tokens'],max_retries=0,thinking_mode='disabled',raw_response_sink=lambda raw:self.cache.capture_raw(key,{'raw_response':raw.decode()}))
                 attempt.update(status='received',usage=result.usage,finish_reason=result.finish_reason);atomic_write_json(self.ledger_path,self.ledger)
