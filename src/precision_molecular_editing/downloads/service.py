@@ -549,6 +549,20 @@ class Service:
                         blocked.append({"source": source, "url": exc.url, "reason": exc.reason})
                     except Exception as exc:
                         self.store.event(jid, "fallback_failed", {"url": url, "reason": str(exc)[:400]}, pid)
+        if cfg.get("library_enabled") and (not self._has(pid, "paper") or not self._has(pid, "si")):
+            from . import library as shzu_library
+            self.checkpoint(jid)
+            self.store.event(jid, "library_fallback_start", {"library_url": cfg.get("library_url"), "doi": data.get("doi")}, pid)
+            try:
+                docs = shzu_library.fetch_via_library(data, landing_urls, cfg, browser, lambda st, d: self.store.event(jid, st, d, pid))
+                for item in docs:
+                    if item.get("role") == "paper" and self._has(pid, "paper"):
+                        continue
+                    self._try(jid, pid, data, item, net, browser, blocked)
+            except AccessBlocked as exc:
+                blocked.append({"source": "library", "url": exc.url, "reason": exc.reason})
+            except Exception as exc:
+                self.store.event(jid, "library_failed", {"reason": str(exc)[:400]}, pid)
         data["blocked_steps"] = blocked
         data["paper_status"] = "verified" if self._has(pid, "paper") else "needs_review" if self._any(pid, "paper") else "not_found"
         data["si_status"] = "verified" if self._has(pid, "si") else "needs_review" if self._any(pid, "si") else "not_found_not_proven_absent"

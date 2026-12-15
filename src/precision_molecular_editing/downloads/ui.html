@@ -127,7 +127,23 @@
   <div class="actions"><label class="checkbox"><input type="checkbox" id="v-kg">默认导出 KG</label><label class="checkbox"><input type="checkbox" id="v-parquet">默认导出 Parquet</label></div>
  </div>
 </div>
-</div><div class="grid"><div class="card"><h2>下载与浏览器</h2><div class="field"><label for="source-order">公开来源尝试顺序</label><select id="source-order"><option value="publisher">OA 学术引擎 + 出版社 → Google Scholar → 非 OA 备用来源（推荐）</option><option value="scholar">Google Scholar → OA 学术引擎 + 出版社 → 非 OA 备用来源</option></select></div><div class="field"><label class="checkbox"><input type="checkbox" id="fallback-enabled">启用备用来源</label><input id="fallback-url" type="text" placeholder="https://sci-hub.st"><input id="fallback-mirrors" type="text" style="margin-top:8px" placeholder="备用镜像域名（选填，逗号分隔，如 https://sci-hub.ru, https://sci-hub.se）"></div><div class="field"><label for="proxy">HTTP(S) 代理（可留空）</label><input id="proxy" type="text" placeholder="http://proxy.example:port"><p class="hint">浏览器与HTTP使用同一代理配置；界面不接收内嵌账号密码。</p></div><div class="field"><label class="checkbox"><input type="checkbox" id="fake-ip">兼容代理 Fake-IP DNS（198.18.0.0/15）</label><p class="hint">仅用于当前代理网络；本机及内网地址仍被拒绝。</p></div><div class="split"><div class="field"><label for="max-papers">每批论文上限</label><input type="number" id="max-papers" min="1" max="100"></div><div class="field"><label for="max-results">检索候选上限</label><input type="number" id="max-results" min="1" max="100"></div></div></div><div class="card"><h2>下载筛选模型与预算</h2><div id="key-status" class="notice"></div><div class="field"><label class="checkbox"><input type="checkbox" id="agent-enabled">启用下载筛选 Agent</label><p class="hint">仅发送检索任务与必要页面快照；不发送密钥或其他项目文件。</p></div><div class="field"><label for="provider">模型服务商</label><select id="provider"><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option><option value="siliconflow">硅基流动 (SiliconFlow)</option><option value="custom">自定义 OpenAI 兼容 / 中转站</option></select></div><div class="field"><label for="api-base">API 地址（默认留空，中转站必填）</label><input id="api-base" type="text" placeholder="留空使用所选服务商默认地址，可填 https://.../v1"></div><div class="field"><label for="model">模型名称（可自选或手动输入）</label><input id="model" type="text" list="dl-model-list" placeholder="选择或输入模型 ID"><datalist id="dl-model-list"></datalist></div><div class="split"><div class="field"><label for="max-calls">每批模型调用上限</label><input type="number" id="max-calls" min="0"></div><div class="field"><label for="max-tokens">每批 token 上限</label><input type="number" id="max-tokens" min="0"></div></div><p class="hint">达到预算保存进度。设置应用于新任务及手动继续的任务；不会自动开始调用。</p><button class="primary" id="save-settings">保存设置</button></div></div></section>
+</div><div class="grid"><div class="card"><h2>下载与浏览器</h2><div class="field"><label for="source-order">公开来源尝试顺序</label><select id="source-order"><option value="publisher">OA 学术引擎 + 出版社 → Google Scholar → 非 OA 备用来源（推荐）</option><option value="scholar">Google Scholar → OA 学术引擎 + 出版社 → 非 OA 备用来源</option></select></div><div class="field"><label class="checkbox"><input type="checkbox" id="fallback-enabled">启用备用来源</label><input id="fallback-url" type="text" placeholder="https://sci-hub.st"><input id="fallback-mirrors" type="text" style="margin-top:8px" placeholder="备用镜像域名（选填，逗号分隔，如 https://sci-hub.ru, https://sci-hub.se）"></div><div class="field"><label for="proxy">HTTP(S) 代理（可留空）</label><input id="proxy" type="text" placeholder="http://proxy.example:port"><p class="hint">浏览器与HTTP使用同一代理配置；界面不接收内嵌账号密码。</p></div><div class="field"><label class="checkbox"><input type="checkbox" id="fake-ip">兼容代理 Fake-IP DNS（198.18.0.0/15）</label><p class="hint">仅用于当前代理网络；本机及内网地址仍被拒绝。</p></div><div class="field"><label class="checkbox"><input type="checkbox" id="browser-shared-profile">共享持久化正式版 Chrome 会话（推荐，跨任务复用登录态）</label></div><div class="field"><label for="browser-cdp-url">CDP 接管本机浏览器地址（选填，类似 ego-lite 共享已登录浏览器）</label><input id="browser-cdp-url" type="text" placeholder="留空使用内置持久化 Chrome；如 http://127.0.0.1:9222"><p class="hint">若本机 Chrome/BrowserOS 已开启远程调试端口，填入后可在后台新标签页复用你的登录态且不打扰当前浏览。</p></div><div class="split"><div class="field"><label for="max-papers">每批论文上限</label><input type="number" id="max-papers" min="1" max="100"></div><div class="field"><label for="max-results">检索候选上限</label><input type="number" id="max-results" min="1" max="100"></div></div></div><div class="card"><h2>下载筛选模型与预算</h2><div id="key-status" class="notice"></div><div class="field"><label class="checkbox"><input type="checkbox" id="agent-enabled">启用下载筛选 Agent</label><p class="hint">仅发送检索任务与必要页面快照；不发送密钥或其他项目文件。</p></div><div class="field"><label for="provider">模型服务商</label><select id="provider"><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option><option value="siliconflow">硅基流动 (SiliconFlow)</option><option value="custom">自定义 OpenAI 兼容 / 中转站</option></select></div><div class="field"><label for="api-base">API 地址（默认留空，中转站必填）</label><input id="api-base" type="text" placeholder="留空使用所选服务商默认地址，可填 https://.../v1"></div><div class="field"><label for="model">模型名称（可自选或手动输入）</label><input id="model" type="text" list="dl-model-list" placeholder="选择或输入模型 ID"><datalist id="dl-model-list"></datalist></div><div class="split"><div class="field"><label for="max-calls">每批模型调用上限</label><input type="number" id="max-calls" min="0"></div><div class="field"><label for="max-tokens">每批 token 上限</label><input type="number" id="max-tokens" min="0"></div></div><p class="hint">达到预算保存进度。设置应用于新任务及手动继续的任务；不会自动开始调用。</p><button class="primary" id="save-settings">保存设置</button></div></div><div id="library-settings" class="card">
+<div class="spread"><h2>石河子大学图书馆 / CARSI 校外访问（第 4 级兜底）</h2><div class="actions"><button id="open-library-login">打开图书馆登录窗口</button><button class="primary" id="save-library">保存图书馆设置</button></div></div>
+<div id="library-cred-status" class="notice"></div>
+<p class="hint">当 OA 引擎/出版社、Google Scholar 与非 OA 备用来源均未拿齐正文或 SI 时自动触发。账号和密码仅安全保存至本地 <code>.env</code>（绝不写入配置文件或 Git），界面不回显明文密码。</p>
+<div class="split">
+ <div>
+  <label class="checkbox"><input type="checkbox" id="library-enabled">启用石河子大学图书馆（CARSI）兜底下载</label>
+  <label>图书馆入口地址<input type="text" id="library-url" placeholder="https://lib.shzu.edu.cn/"></label>
+  <label>CARSI 机构名称<input type="text" id="library-institution" placeholder="Shihezi University"></label>
+ </div>
+ <div>
+  <label>统一身份认证账号（学号 / 工号）<input type="text" id="library-username" autocomplete="off" placeholder="留空表示保持已保存账号不变"></label>
+  <label>统一身份认证密码<input type="password" id="library-password" autocomplete="new-password" placeholder="留空表示保持已保存密码不变"></label>
+  <p class="hint">如遇动态滑块验证，可点击「打开图书馆登录窗口」手动完成一次登录并勾选 7 天免登录，后续任务将自动复用会话。</p>
+ </div>
+</div>
+</div></section>
 <div class="footnote">PRECISION MOLECULAR EDITING　 /　 本地科研工作台 · 来源可追溯</div></main><div id="toast" role="status"></div>
 <script>
 let mode='papers',activeJob=null,currentView='new',settings={},polling=false;
@@ -226,6 +242,14 @@ async function loadSettings(){
  $('#fallback-mirrors').value=(settings.fallback_mirrors||[]).join(', ');
  $('#proxy').value=settings.proxy;
  $('#fake-ip').checked=settings.allow_fake_ip_dns;
+ $('#browser-shared-profile').checked=settings.browser_shared_profile!==false;
+ $('#browser-cdp-url').value=settings.browser_cdp_url||'';
+ $('#library-enabled').checked=!!settings.library_enabled;
+ $('#library-url').value=settings.library_url||'https://lib.shzu.edu.cn/';
+ $('#library-institution').value=settings.library_institution||'Shihezi University';
+ $('#library-username').value='';
+ $('#library-password').value='';
+ $('#library-cred-status').textContent=settings.library_credentials_configured?'本地 .env 已保存图书馆账号（'+settings.library_username_masked+'）和密码；如需修改请重新输入后保存。':'尚未配置图书馆账号密码。你可以在下方填写后保存（写入本地 .env），或直接点击「打开图书馆登录窗口」手动登录并勾选 7 天免登录。';
  $('#max-papers').value=settings.max_papers;
  $('#max-results').value=settings.max_results;
  $('#agent-enabled').checked=settings.agent_enabled;
@@ -244,10 +268,23 @@ $('#provider').onchange=()=>syncProviderUI($('#provider').value,'api-base','mode
 $('#save-settings').onclick=safely(async()=>{
  let first=$('#source-order').value;
  let mirrors=$('#fallback-mirrors').value.split(/[,，\n]/).map(x=>x.trim()).filter(Boolean);
- let data={source_order:first==='scholar'?['scholar','publisher','fallback']:['publisher','scholar','fallback'],fallback_enabled:$('#fallback-enabled').checked,fallback_url:$('#fallback-url').value.trim(),fallback_mirrors:mirrors,proxy:$('#proxy').value.trim(),allow_fake_ip_dns:$('#fake-ip').checked,max_papers:+$('#max-papers').value,max_results:+$('#max-results').value,agent_enabled:$('#agent-enabled').checked,provider:$('#provider').value,api_base:$('#api-base').value.trim(),model:$('#model').value.trim(),max_calls:+$('#max-calls').value,max_total_tokens:+$('#max-tokens').value};
+ let data={source_order:first==='scholar'?['scholar','publisher','fallback']:['publisher','scholar','fallback'],fallback_enabled:$('#fallback-enabled').checked,fallback_url:$('#fallback-url').value.trim(),fallback_mirrors:mirrors,proxy:$('#proxy').value.trim(),allow_fake_ip_dns:$('#fake-ip').checked,browser_shared_profile:$('#browser-shared-profile').checked,browser_cdp_url:$('#browser-cdp-url').value.trim(),library_enabled:$('#library-enabled').checked,library_url:$('#library-url').value.trim()||'https://lib.shzu.edu.cn/',library_institution:$('#library-institution').value.trim()||'Shihezi University',max_papers:+$('#max-papers').value,max_results:+$('#max-results').value,agent_enabled:$('#agent-enabled').checked,provider:$('#provider').value,api_base:$('#api-base').value.trim(),model:$('#model').value.trim(),max_calls:+$('#max-calls').value,max_total_tokens:+$('#max-tokens').value};
  await api('/api/settings',{method:'PUT',body:JSON.stringify(data)});
  toast('设置已保存');
  await loadSettings();
+});
+$('#save-library').onclick=safely(async()=>{
+ await api('/api/settings',{method:'PUT',body:JSON.stringify({library_enabled:$('#library-enabled').checked,library_url:$('#library-url').value.trim()||'https://lib.shzu.edu.cn/',library_institution:$('#library-institution').value.trim()||'Shihezi University'})});
+ const u=$('#library-username').value.trim(),p=$('#library-password').value.trim();
+ if(u||p){
+  await api('/api/settings/library-credentials',{method:'PUT',body:JSON.stringify({username:u,password:p})});
+ }
+ toast('图书馆设置已保存');
+ await loadSettings();
+});
+$('#open-library-login').onclick=safely(async()=>{
+ const r=await api('/api/library/login-window',{method:'POST',body:'{}'});
+ toast(r.note||'已打开图书馆登录窗口');
 });
 async function refreshConflicts(){
  const list=$('#conflict-list'), id=batchId, rows=(await api('/api/v2/conflicts')).filter(r=>!id||r.job_id===id);

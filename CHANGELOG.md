@@ -2,6 +2,19 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.0] - 2026-12-15
+
+### 新增（Added）
+- **共享持久化正式版 Chrome 与可选 CDP 接管模式**（[browser.py](src/precision_molecular_editing/downloads/browser.py)）：
+  - 下载浏览器默认优先使用本机正式版 Google Chrome 并共享持久化会话目录 `work/library_profile`，跨任务自动复用学校图书馆/出版社登录态；
+  - 支持填写本机 CDP 调试地址（`browser_cdp_url`，如 `http://127.0.0.1:9222`），通过 `connect_over_cdp` 复用已打开的 Chrome/BrowserOS 登录会话并在后台独立新标签页抓论文（仅关闭新建标签页，不干扰正常浏览）。
+- **第 4 级兜底：石河子大学图书馆（CARSI 联邦认证）**（[library.py](src/precision_molecular_editing/downloads/library.py)）：
+  - 当 OA 学术引擎/出版社、Google Scholar 与非 OA 备用来源未拿齐正文或 SI 时，自动触发第 4 级机构图书馆兜底；
+  - 支持 `lib.shzu.edu.cn` → CARSI (`ds.carsi.edu.cn`) → 石河子大学统一身份认证（`authserver.shzu.edu.cn`）登录流程，并勾选 7 天免登录；若触发动态滑块验证（`#sliderCaptchaDiv`），立即暂停交由人工处理（不绕过验证码）。
+  - 设置页新增「石河子大学图书馆 / CARSI 校外访问」卡片与「打开图书馆登录窗口」按钮；账号密码通过专用接口仅安全写入项目本地 `.env`（`0600` 权限），绝不写入 `configs/downloads.json` 或 Git，界面不回显明文密码，并纳入全局异常脱敏列表。
+
+---
+
 ## [0.2.0] - 2026-12-15
 
 ### 新增（Added）

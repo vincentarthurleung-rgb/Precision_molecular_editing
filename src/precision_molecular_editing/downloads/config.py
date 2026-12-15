@@ -18,7 +18,10 @@ DEFAULTS = {
     "fallback_url": "https://sci-hub.st", "fallback_mirrors": [], "fallback_enabled": True,
     "proxy": "", "timeout_seconds": 25, "max_file_mb": 100,
     "max_browser_steps": 12, "request_interval_seconds": 3, "http_retries": 1,
-    "browser_headless": True, "port": 8765,
+    "browser_headless": True, "browser_shared_profile": True, "browser_cdp_url": "",
+    "library_enabled": False, "library_url": "https://lib.shzu.edu.cn/",
+    "library_institution": "Shihezi University",
+    "port": 8765,
     "agent_enabled": False,
     "allow_fake_ip_dns": False,
 }
@@ -65,7 +68,8 @@ def validate(data):
     cfg.update(data)
     if "triage" in cfg:
         cfg["triage"] = triage_profile(cfg["triage"])
-    for key in ("agent_enabled", "fallback_enabled", "browser_headless", "allow_fake_ip_dns"):
+    for key in ("agent_enabled", "fallback_enabled", "browser_headless", "allow_fake_ip_dns",
+                "browser_shared_profile", "library_enabled"):
         if type(cfg[key]) is not bool:
             raise ValueError(f"{key} 必须为布尔值")
     if not isinstance(cfg["provider"], str) or cfg["provider"].strip().casefold() not in PROVIDER_PRESETS:
@@ -95,6 +99,27 @@ def validate(data):
             raise ValueError(f"无效的 {key}")
         if cfg[key] and urlsplit(cfg[key]).username:
             raise ValueError(f"{key} 不接受内嵌凭据，请使用本地环境代理")
+    cdp_url = (cfg.get("browser_cdp_url") or "").strip()
+    if cdp_url:
+        parsed_cdp = urlsplit(cdp_url)
+        if (parsed_cdp.scheme != "http" or parsed_cdp.hostname not in ("127.0.0.1", "localhost")
+                or not parsed_cdp.port or parsed_cdp.username is not None or parsed_cdp.password is not None
+                or parsed_cdp.query or parsed_cdp.fragment):
+            raise ValueError("browser_cdp_url 仅允许本机地址，如 http://127.0.0.1:9222")
+        cfg["browser_cdp_url"] = f"http://127.0.0.1:{parsed_cdp.port}"
+    else:
+        cfg["browser_cdp_url"] = ""
+    lib_url = (cfg.get("library_url") or "").strip()
+    if not lib_url:
+        lib_url = "https://lib.shzu.edu.cn/"
+    parsed_lib = urlsplit(lib_url)
+    if parsed_lib.scheme not in ("http", "https") or not parsed_lib.hostname or parsed_lib.username is not None:
+        raise ValueError("无效的 library_url")
+    cfg["library_url"] = lib_url
+    lib_inst = (cfg.get("library_institution") or "").strip()
+    if not lib_inst or len(lib_inst) > 200:
+        raise ValueError("library_institution 不能为空且不能超过200字符")
+    cfg["library_institution"] = lib_inst
     if not isinstance(cfg.get("fallback_mirrors"), list) or len(cfg["fallback_mirrors"]) > 10:
         raise ValueError("fallback_mirrors 必须为最多10个地址的数组")
     cleaned_mirrors = []

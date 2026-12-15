@@ -106,12 +106,46 @@ def create_app(config_path):
 
     @app.get("/api/settings")
     def settings():
+        from .library import library_credentials_status
         agent = Agent(Path(cfg["root"]) / "status", service.cfg)
         ks = agent.key_status()
+        lib_cred = library_credentials_status()
         return {**public_settings(service.cfg), "api_key_configured": ks["configured"],
                 "provider_label": ks["label"],
                 "provider_local_no_key": ks["local_no_key_ok"],
+                "library_credentials_configured": lib_cred["configured"],
+                "library_username_masked": lib_cred["username_masked"],
                 "api_key_source": "项目本地环境变量／.env", "data_root": cfg["root"]}
+
+    @app.put("/api/settings/library-credentials")
+    async def update_library_credentials(request: Request):
+        from .library import save_library_credentials
+        if gate.host is not None:
+            raise HTTPException(403, "远程模式不允许通过网页修改本地凭据")
+        data = await request.json()
+        if not isinstance(data, dict) or set(data) - {"username", "password"}:
+            raise ValueError("仅接受 username 和 password 字段")
+        status = save_library_credentials(
+            Path(cfg["env_file"]),
+            str(data.get("username") or ""),
+            str(data.get("password") or ""),
+        )
+        return {
+            "library_credentials_configured": status["configured"],
+            "library_username_masked": status["username_masked"],
+            "note": "图书馆账号密码已安全写入项目本地 .env（不会写入配置文件或 Git）",
+        }
+
+    @app.post("/api/library/login-window")
+    async def open_library_login_window():
+        if gate.host is not None:
+            raise HTTPException(403, "远程模式不可在本机打开浏览器窗口")
+        target = service.cfg.get("library_url") or "https://lib.shzu.edu.cn/"
+        subprocess.Popen([
+            sys.executable, "-m", "precision_molecular_editing.downloads.browser",
+            str(config_path), "--library-login", target,
+        ])
+        return {"status": "opened", "note": "已打开石河子大学图书馆持久化登录窗口。完成 CARSI 登录（建议勾选 7 天免登录）后关闭窗口即可，后续下载将自动复用登录态。"}
 
     @app.put("/api/settings")
     async def update_settings(request: Request):

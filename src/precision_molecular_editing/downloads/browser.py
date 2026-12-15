@@ -1,40 +1,104 @@
-"""One Chromium profile per job, explicit snapshots and manual challenge handoff."""
+"""Shared persistent Chrome / optional CDP-attached browser with explicit snapshots and manual handoff."""
 from __future__ import annotations
 
 import os
 from pathlib import Path
+import shutil
 
 from .net import AccessBlocked, Page, challenge, public_url
 from .._vendor.io import atomic_write_json
 
 
+def find_system_chrome() -> str | None:
+    """Prefer installed stable Google Chrome / Chromium for persistent login state compatibility."""
+    override = os.environ.get("PME_DOWNLOAD_BROWSER", "").strip()
+    if override:
+        p = Path(override)
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+        found = shutil.which(override)
+        if found:
+            return found
+    for binary in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser"):
+        found = shutil.which(binary)
+        if found:
+            return found
+    return None
+
+
+def shared_profile_root(project_root: Path | None = None) -> Path:
+    from .config import PROJECT
+    base = Path(project_root or PROJECT).resolve()
+    return base / "work" / "library_profile"
+
+
 class Browser:
     def __init__(self, root, cfg, event=lambda *a: None):
         self.root, self.cfg, self.event = Path(root), cfg, event
-        self.runtime = self.context = self.page = None
+        self.runtime = self.cdp_browser = self.context = self.page = None
+        self.attached_cdp = False
+        self.owns_page = False
         self.counter = 0
 
+    def _profile_dir(self) -> Path:
+        if self.cfg.get("browser_shared_profile", True):
+            return shared_profile_root() / "profile"
+        return self.root / "profile"
+
     def start(self, *, headed=False):
-        if self.context:
+        if self.context and self.page:
             return
         from playwright.sync_api import sync_playwright
         from .config import PROJECT
         os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(PROJECT / "work" / "download_browser"))
         self.runtime = sync_playwright().start()
         self.root.mkdir(parents=True, exist_ok=True)
-        proxy = {"server": self.cfg["proxy"]} if self.cfg.get("proxy") else None
+        cdp_url = (self.cfg.get("browser_cdp_url") or "").strip()
         try:
-            self.context = self.runtime.chromium.launch_persistent_context(
-                str(self.root / "profile"), headless=False if headed else self.cfg["browser_headless"],
-                accept_downloads=True, proxy=proxy,
-            )
+            if cdp_url and not headed:
+                # Connect to user's already-running Chrome / ego-lite / BrowserOS via local CDP.
+                # Reuses existing login cookies in a fresh isolated tab without disturbing user tabs.
+                self.cdp_browser = self.runtime.chromium.connect_over_cdp(cdp_url)
+                self.context = self.cdp_browser.contexts[0] if self.cdp_browser.contexts else self.cdp_browser.new_context(accept_downloads=True)
+                self.page = self.context.new_page()
+                self.attached_cdp = True
+                self.owns_page = True
+                self.page.set_default_timeout(self.cfg["timeout_seconds"] * 1000)
+                self.page.route("**/*", self._route)
+                self.event("browser_cdp_attached", {"cdp_url": cdp_url})
+                return
+
+            profile_dir = self._profile_dir()
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            proxy = {"server": self.cfg["proxy"]} if self.cfg.get("proxy") else None
+            launch_kwargs = {
+                "headless": False if headed else self.cfg["browser_headless"],
+                "accept_downloads": True,
+                "proxy": proxy,
+                "args": ["--disable-blink-features=AutomationControlled"],
+            }
+            system_chrome = find_system_chrome()
+            if system_chrome:
+                launch_kwargs["executable_path"] = system_chrome
+            try:
+                self.context = self.runtime.chromium.launch_persistent_context(
+                    str(profile_dir), **launch_kwargs
+                )
+            except Exception:
+                # Fallback to bundled Playwright Chromium if system Chrome fails to launch.
+                if "executable_path" in launch_kwargs:
+                    launch_kwargs.pop("executable_path", None)
+                    self.context = self.runtime.chromium.launch_persistent_context(
+                        str(profile_dir), **launch_kwargs
+                    )
+                else:
+                    raise
+            self.context.set_default_timeout(self.cfg["timeout_seconds"] * 1000)
+            self.context.route("**/*", self._route)
+            self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
         except Exception:
-            self.runtime.stop()
-            self.runtime = None
+            self.close()
             raise
-        self.context.set_default_timeout(self.cfg["timeout_seconds"] * 1000)
-        self.context.route("**/*", self._route)
-        self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
 
     def _route(self, route):
         try:
@@ -52,7 +116,7 @@ class Browser:
         self.counter += 1
         snap = Page(html, final).snapshot()
         directory = self.root / "snapshots"
-        directory.mkdir(exist_ok=True)
+        directory.mkdir(parents=True, exist_ok=True)
         from .store import now
         import hashlib
         name = now().replace(":", "-") + "_" + hashlib.sha256(final.encode()).hexdigest()[:8]
@@ -82,12 +146,24 @@ class Browser:
 
     def close(self):
         try:
-            if self.context:
+            if self.attached_cdp:
+                # Only close the tab we created; never close the user's browser.
+                if self.owns_page and self.page is not None:
+                    try:
+                        self.page.close()
+                    except Exception:
+                        pass
+            elif self.context:
                 self.context.close()
         finally:
             if self.runtime:
-                self.runtime.stop()
-            self.context = self.runtime = self.page = None
+                try:
+                    self.runtime.stop()
+                except Exception:
+                    pass
+            self.cdp_browser = self.context = self.page = self.runtime = None
+            self.attached_cdp = False
+            self.owns_page = False
 
 
 def manual(root, jid, url, cfg):
@@ -104,7 +180,7 @@ def manual(root, jid, url, cfg):
         store.event(jid, "manual_browser_opened", {"url": url})
         (browser.root / "manual_ready").touch()
         # User operates the isolated window and closes it when finished.
-        while browser.context.pages:
+        while browser.context and browser.context.pages:
             browser.page.wait_for_timeout(1000)
     except Exception as exc:
         store.event(jid, "manual_browser_closed_or_failed", {"error_type": type(exc).__name__, "reason": str(exc)[:350]})
@@ -113,10 +189,29 @@ def manual(root, jid, url, cfg):
         lock.close()
 
 
+def open_library_window(cfg, url: str | None = None):
+    """Open a visible persistent Chrome window for one-time SHZU CARSI login / captcha completion."""
+    target = url or cfg.get("library_url") or "https://lib.shzu.edu.cn/"
+    public_url(target, allow_fake_ip=cfg.get("allow_fake_ip_dns", False))
+    root = shared_profile_root()
+    root.mkdir(parents=True, exist_ok=True)
+    # Force persistent shared profile when user opens the dedicated library login window.
+    local_cfg = {**cfg, "browser_shared_profile": True, "browser_cdp_url": ""}
+    browser = Browser(root, local_cfg)
+    try:
+        browser.start(headed=True)
+        browser.page.goto(target, wait_until="domcontentloaded")
+        while browser.context and browser.context.pages:
+            browser.page.wait_for_timeout(1000)
+    finally:
+        browser.close()
+
+
 if __name__ == "__main__":
     import sys
     from .config import load
-    from .store import Store
     config = load(sys.argv[1])
-    job = Store(config["root"]).job(sys.argv[2])
-    manual(config["root"], job["id"], sys.argv[3], job["config"])
+    if len(sys.argv) >= 3 and sys.argv[2] == "--library-login":
+        open_library_window(config, sys.argv[3] if len(sys.argv) >= 4 else None)
+    else:
+        manual(config["root"], sys.argv[2], sys.argv[3], config)
