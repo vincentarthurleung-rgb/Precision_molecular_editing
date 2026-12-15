@@ -100,50 +100,299 @@
  <div id="results"></div>
 </section>
 <section id="view-conflicts" class="view"><button id="reload-conflicts">刷新分歧</button><div id="conflict-list"></div></section>
-<section id="view-settings" class="view"><div id="system-update" class="card">
-<div class="spread"><h2>软件版本与在线更新</h2><div class="actions"><button id="check-update">检查更新</button><button id="apply-update" class="primary" hidden>一键更新并重启</button></div></div>
-<p class="hint" id="version-info">正在读取本地版本信息…</p>
-<div id="update-result"></div>
-</div><div id="v2-settings" class="card">
-<div class="spread"><h2>V2 提取与推理</h2><button class="primary" id="save-v2">保存提取设置</button></div>
-<div id="ready" class="actions"></div>
-<p class="hint">密钥只从服务端环境读取。开启模型后，启动提取会向所选服务发送局部原文和裁剪图。</p>
-<div class="split">
+<section id="view-settings" class="view">
+<div class="settings-shell">
+ <nav class="settings-nav" aria-label="设置分组">
+  <button type="button" class="active" data-spane="models"><div>模型与接口<small>筛选、V2 文本与视觉模型</small></div></button>
+  <button type="button" data-spane="download"><div>下载与浏览器<small>来源顺序、Chrome 与代理</small></div></button>
+  <button type="button" data-spane="library"><div>机构图书馆<small>石河子大学 CARSI 兜底</small></div></button>
+  <button type="button" data-spane="system"><div>系统与更新<small>版本管理与在线更新</small></div></button>
+ </nav>
+
  <div>
-  <label class="checkbox"><input type="checkbox" id="v-enabled">启用提取模型</label>
-  <label>文本模型服务商<select id="v-provider"><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option><option value="siliconflow">硅基流动 (SiliconFlow)</option><option value="custom">自定义 OpenAI 兼容 / 中转站</option></select></label>
-  <label>文本模型 API 地址（默认留空，中转站必填）<input type="text" id="v-api-base" placeholder="留空使用所选服务商默认地址，可填 https://.../v1"></label>
-  <label>文本模型名称（可自选或手动输入）<input type="text" id="v-model" list="v-model-list" placeholder="选择或输入模型 ID"></label>
-  <datalist id="v-model-list"></datalist>
-  <label>视觉模型端点<input type="text" id="v-endpoint" placeholder="完整的 Chat Completions 地址"></label>
-  <label>视觉模型名称<input type="text" id="v-vision" placeholder="如 gpt-4o / gemini-2.5-flash / Qwen2.5-VL"></label>
-  <div class="split"><label>调用上限<input type="number" min="0" id="v-calls"></label><label>Token 上限<input type="number" min="0" id="v-tokens"></label></div>
- </div>
- <div>
-  <label>运行设备<select id="device"><option value="auto">自动选择</option><option value="cuda:0">CUDA · GPU 0</option><option value="cpu">CPU</option></select></label>
-  <label>MolScribe 项目内权重路径<input type="text" id="checkpoint"></label>
-  <label>本地 ML 服务地址<input type="text" id="ml-url" placeholder="留空使用进程内推理"></label>
-  <label>服务端口<input type="number" min="1" max="65535" id="ml-port"></label>
-  <div class="actions"><label class="checkbox"><input type="checkbox" id="v-kg">默认导出 KG</label><label class="checkbox"><input type="checkbox" id="v-parquet">默认导出 Parquet</label></div>
+  <!-- 分组 1：模型与接口 -->
+  <div class="settings-pane active" id="spane-models">
+   <div id="v2-settings" class="card cfg-card">
+    <div class="cfg-head">
+     <div>
+      <h2>V2 提取与推理模型</h2>
+      <p>密钥仅从项目本地 <code>.env</code> 读取；开启后仅发送局部原文与裁剪图。</p>
+     </div>
+     <button class="primary" id="save-v2">保存提取设置</button>
+    </div>
+    <div id="ready"></div>
+
+    <div class="cfg-section">
+     <div class="cfg-section-title">文本抽取模型</div>
+     <label class="toggle-row">
+      <div><strong>启用 V2 提取模型</strong><span>关闭时仅运行本地版式解析与规则校验，不产生模型调用</span></div>
+      <input type="checkbox" id="v-enabled">
+     </label>
+     <div class="cfg-grid">
+      <div class="cfg-item">
+       <label for="v-provider">模型服务商</label>
+       <select id="v-provider"><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option><option value="siliconflow">硅基流动 (SiliconFlow)</option><option value="custom">自定义 OpenAI 兼容 / 中转站</option></select>
+      </div>
+      <div class="cfg-item">
+       <label for="v-model">模型名称（可自选或手动输入）</label>
+       <input type="text" id="v-model" list="v-model-list" placeholder="选择或输入模型 ID">
+       <datalist id="v-model-list"></datalist>
+      </div>
+      <div class="cfg-item span-2">
+       <label for="v-api-base">API 地址（内置厂商固定官方地址，中转站必填）</label>
+       <input type="text" id="v-api-base" placeholder="内置厂商仅绑定官方端点">
+      </div>
+     </div>
+    </div>
+
+    <div class="cfg-section">
+     <div class="cfg-section-title">多模态视觉模型与预算</div>
+     <div class="cfg-grid">
+      <div class="cfg-item span-2">
+       <label for="v-endpoint">视觉模型端点（Chat Completions 地址）</label>
+       <input type="text" id="v-endpoint" placeholder="https://.../v1/chat/completions">
+      </div>
+      <div class="cfg-item">
+       <label for="v-vision">视觉模型名称</label>
+       <input type="text" id="v-vision" placeholder="如 gpt-4o / gemini-2.5-flash / Qwen2.5-VL">
+      </div>
+      <div class="cfg-item">
+       <label for="v-calls">单任务调用上限</label>
+       <input type="number" min="0" id="v-calls">
+      </div>
+      <div class="cfg-item">
+       <label for="v-tokens">单任务 Token 上限</label>
+       <input type="number" min="0" id="v-tokens">
+      </div>
+     </div>
+    </div>
+
+    <details class="cfg-details">
+     <summary>本地 GPU / ML 推理与默认导出格式（进阶）</summary>
+     <div class="cfg-grid">
+      <div class="cfg-item">
+       <label for="device">运行设备</label>
+       <select id="device"><option value="auto">自动选择</option><option value="cuda:0">CUDA · GPU 0</option><option value="cpu">CPU</option></select>
+      </div>
+      <div class="cfg-item">
+       <label for="ml-port">本地 ML 服务端口</label>
+       <input type="number" min="1" max="65535" id="ml-port">
+      </div>
+      <div class="cfg-item">
+       <label for="checkpoint">MolScribe 项目内权重路径</label>
+       <input type="text" id="checkpoint">
+      </div>
+      <div class="cfg-item">
+       <label for="ml-url">本地 ML 服务地址（留空进程内推理）</label>
+       <input type="text" id="ml-url" placeholder="http://127.0.0.1:8766">
+      </div>
+      <div class="cfg-item span-2">
+       <label class="toggle-row">
+        <div><strong>默认同步导出 DrugEdit-KG CSV</strong><span>同时生成 nodes.csv 与 edges.csv 知识图谱</span></div>
+        <input type="checkbox" id="v-kg">
+       </label>
+       <label class="toggle-row">
+        <div><strong>默认同步导出 Parquet</strong><span>需要已安装 pyarrow 可选依赖</span></div>
+        <input type="checkbox" id="v-parquet">
+       </label>
+      </div>
+     </div>
+    </details>
+   </div>
+
+   <div class="card cfg-card">
+    <div class="cfg-head">
+     <div>
+      <h2>下载筛选模型（Agent）</h2>
+      <p>独立于 V2 抽取模型，负责主题检索拓展、语义初筛与全文门禁判定。</p>
+     </div>
+     <button class="primary" id="save-settings">保存筛选与下载设置</button>
+    </div>
+    <div id="key-status" class="notice"></div>
+    <div class="cfg-section">
+     <label class="toggle-row">
+      <div><strong>启用下载筛选 Agent</strong><span>仅发送检索任务与必要摘要/快照，绝不发送密钥或其他文件</span></div>
+      <input type="checkbox" id="agent-enabled">
+     </label>
+     <div class="cfg-grid">
+      <div class="cfg-item">
+       <label for="provider">模型服务商</label>
+       <select id="provider"><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option><option value="siliconflow">硅基流动 (SiliconFlow)</option><option value="custom">自定义 OpenAI 兼容 / 中转站</option></select>
+      </div>
+      <div class="cfg-item">
+       <label for="model">模型名称（可自选或手动输入）</label>
+       <input id="model" type="text" list="dl-model-list" placeholder="选择或输入模型 ID">
+       <datalist id="dl-model-list"></datalist>
+      </div>
+      <div class="cfg-item span-2">
+       <label for="api-base">API 地址（内置厂商固定官方地址，中转站必填）</label>
+       <input id="api-base" type="text" placeholder="内置厂商仅绑定官方端点">
+      </div>
+      <div class="cfg-item">
+       <label for="max-calls">每批模型调用上限</label>
+       <input type="number" id="max-calls" min="0">
+      </div>
+      <div class="cfg-item">
+       <label for="max-tokens">每批 Token 上限</label>
+       <input type="number" id="max-tokens" min="0">
+      </div>
+     </div>
+    </div>
+   </div>
+  </div>
+
+  <!-- 分组 2：下载与浏览器 -->
+  <div class="settings-pane" id="spane-download">
+   <div class="card cfg-card">
+    <div class="cfg-head">
+     <div>
+      <h2>文献下载来源与浏览器引擎</h2>
+      <p>配置多级来源优先级、持久化正式版 Chrome 会话、CDP 接管与网络代理。</p>
+     </div>
+     <button class="primary save-dl-alias">保存筛选与下载设置</button>
+    </div>
+
+    <div class="cfg-section">
+     <div class="cfg-section-title">来源优先级与非 OA 备用镜像</div>
+     <div class="cfg-grid">
+      <div class="cfg-item span-2">
+       <label for="source-order">公开来源尝试顺序</label>
+       <select id="source-order"><option value="publisher">OA 学术引擎 + 出版社 → Google Scholar → 非 OA 备用来源（推荐）</option><option value="scholar">Google Scholar → OA 学术引擎 + 出版社 → 非 OA 备用来源</option></select>
+      </div>
+      <div class="cfg-item span-2">
+       <label class="toggle-row">
+        <div><strong>启用非 OA 备用来源</strong><span>当公开 OA 引擎与出版社未获取正文时自动顺延尝试</span></div>
+        <input type="checkbox" id="fallback-enabled">
+       </label>
+      </div>
+      <div class="cfg-item">
+       <label for="fallback-url">主备用地址</label>
+       <input id="fallback-url" type="text" placeholder="https://sci-hub.st">
+      </div>
+      <div class="cfg-item">
+       <label for="fallback-mirrors">备用镜像域名（选填，逗号分隔）</label>
+       <input id="fallback-mirrors" type="text" placeholder="https://sci-hub.ru, https://sci-hub.se">
+      </div>
+     </div>
+    </div>
+
+    <div class="cfg-section">
+     <div class="cfg-section-title">浏览器操控模式</div>
+     <label class="toggle-row">
+      <div><strong>共享持久化正式版 Chrome 会话（推荐）</strong><span>跨任务自动复用机构图书馆与出版社登录态，免重复登录</span></div>
+      <input type="checkbox" id="browser-shared-profile">
+     </label>
+     <div class="cfg-grid">
+      <div class="cfg-item span-2">
+       <label for="browser-cdp-url">CDP 接管本机浏览器地址（选填，类似 ego-lite）</label>
+       <input id="browser-cdp-url" type="text" placeholder="留空使用内置持久化 Chrome；如 http://127.0.0.1:9222">
+       <p class="hint">仅允许本机调试端口；连接后在后台独立新标签页抓论文，不打扰你正常浏览。</p>
+      </div>
+     </div>
+    </div>
+
+    <div class="cfg-section">
+     <div class="cfg-section-title">网络代理与批量上限</div>
+     <div class="cfg-grid">
+      <div class="cfg-item span-2">
+       <label for="proxy">HTTP(S) 代理（可留空）</label>
+       <input id="proxy" type="text" placeholder="http://127.0.0.1:7890">
+       <p class="hint">浏览器与 HTTP 共用此代理，不接受内嵌账号密码。</p>
+      </div>
+      <div class="cfg-item span-2">
+       <label class="toggle-row">
+        <div><strong>兼容代理 Fake-IP DNS（198.18.0.0/15）</strong><span>适用于 Clash / Mihomo 等 Fake-IP 代理模式，本机与内网仍被严格拒绝</span></div>
+        <input type="checkbox" id="fake-ip">
+       </label>
+      </div>
+      <div class="cfg-item">
+       <label for="max-papers">每批论文下载上限</label>
+       <input type="number" id="max-papers" min="1" max="100">
+      </div>
+      <div class="cfg-item">
+       <label for="max-results">单次检索候选上限</label>
+       <input type="number" id="max-results" min="1" max="100">
+      </div>
+     </div>
+    </div>
+   </div>
+  </div>
+
+  <!-- 分组 3：机构图书馆 -->
+  <div class="settings-pane" id="spane-library">
+   <div id="library-settings" class="card cfg-card">
+    <div class="cfg-head">
+     <div>
+      <h2>石河子大学图书馆 / CARSI 校外访问</h2>
+      <p>第 4 级兜底来源：前 3 级未拿齐正文或 SI 时自动通过 CARSI 机构认证获取全文。</p>
+     </div>
+     <div class="actions">
+      <button id="open-library-login">打开图书馆登录窗口</button>
+      <button class="primary" id="save-library">保存图书馆设置</button>
+     </div>
+    </div>
+    <div id="library-cred-status" class="notice"></div>
+
+    <div class="cfg-section">
+     <div class="cfg-section-title">CARSI 接入配置</div>
+     <label class="toggle-row">
+      <div><strong>启用石河子大学图书馆（CARSI）第 4 级兜底</strong><span>自动识别并复用持久化会话，遇动态滑块时暂停提示人工验证</span></div>
+      <input type="checkbox" id="library-enabled">
+     </label>
+     <div class="cfg-grid">
+      <div class="cfg-item">
+       <label for="library-url">图书馆入口地址</label>
+       <input type="text" id="library-url" placeholder="https://lib.shzu.edu.cn/">
+      </div>
+      <div class="cfg-item">
+       <label for="library-institution">CARSI 机构名称</label>
+       <input type="text" id="library-institution" placeholder="Shihezi University">
+      </div>
+     </div>
+    </div>
+
+    <div class="cfg-section">
+     <div class="cfg-section-title">统一身份认证凭据（仅存本地 .env · 0600 权限）</div>
+     <div class="cfg-grid">
+      <div class="cfg-item">
+       <label for="library-username">学号 / 工号</label>
+       <input type="text" id="library-username" autocomplete="off" placeholder="留空表示保持已保存账号不变">
+      </div>
+      <div class="cfg-item">
+       <label for="library-password">统一身份认证密码</label>
+       <input type="password" id="library-password" autocomplete="new-password" placeholder="留空表示保持已保存密码不变">
+      </div>
+      <div class="cfg-item span-2">
+       <p class="hint">安全保障：账号密码仅写入本地 <code>.env</code>，绝不写入配置文件或 Git；自动填表前会逐次校验精确 HTTPS 来源 <code>https://authserver.shzu.edu.cn</code>。建议首次点击右上角「打开图书馆登录窗口」勾选 7 天免登录。</p>
+      </div>
+     </div>
+    </div>
+   </div>
+  </div>
+
+  <!-- 分组 4：系统与更新 -->
+  <div class="settings-pane" id="spane-system">
+   <div id="system-update" class="card cfg-card">
+    <div class="cfg-head">
+     <div>
+      <h2>软件版本与在线更新</h2>
+      <p>与 GitHub 主分支同步更新，本地配置、密钥、文献库与模型权重将完整保留。</p>
+     </div>
+     <div class="actions">
+      <button id="check-update">检查更新</button>
+      <button id="apply-update" class="primary" hidden>一键更新并重启</button>
+     </div>
+    </div>
+    <div class="cfg-section">
+     <div class="cfg-section-title">当前运行状态</div>
+     <p id="version-info" style="margin:0;font-size:14px;color:var(--ink)">正在读取本地版本信息…</p>
+    </div>
+    <div id="update-result" style="margin-top:14px"></div>
+   </div>
+  </div>
  </div>
 </div>
-</div><div class="grid"><div class="card"><h2>下载与浏览器</h2><div class="field"><label for="source-order">公开来源尝试顺序</label><select id="source-order"><option value="publisher">OA 学术引擎 + 出版社 → Google Scholar → 非 OA 备用来源（推荐）</option><option value="scholar">Google Scholar → OA 学术引擎 + 出版社 → 非 OA 备用来源</option></select></div><div class="field"><label class="checkbox"><input type="checkbox" id="fallback-enabled">启用备用来源</label><input id="fallback-url" type="text" placeholder="https://sci-hub.st"><input id="fallback-mirrors" type="text" style="margin-top:8px" placeholder="备用镜像域名（选填，逗号分隔，如 https://sci-hub.ru, https://sci-hub.se）"></div><div class="field"><label for="proxy">HTTP(S) 代理（可留空）</label><input id="proxy" type="text" placeholder="http://proxy.example:port"><p class="hint">浏览器与HTTP使用同一代理配置；界面不接收内嵌账号密码。</p></div><div class="field"><label class="checkbox"><input type="checkbox" id="fake-ip">兼容代理 Fake-IP DNS（198.18.0.0/15）</label><p class="hint">仅用于当前代理网络；本机及内网地址仍被拒绝。</p></div><div class="field"><label class="checkbox"><input type="checkbox" id="browser-shared-profile">共享持久化正式版 Chrome 会话（推荐，跨任务复用登录态）</label></div><div class="field"><label for="browser-cdp-url">CDP 接管本机浏览器地址（选填，类似 ego-lite 共享已登录浏览器）</label><input id="browser-cdp-url" type="text" placeholder="留空使用内置持久化 Chrome；如 http://127.0.0.1:9222"><p class="hint">若本机 Chrome/BrowserOS 已开启远程调试端口，填入后可在后台新标签页复用你的登录态且不打扰当前浏览。</p></div><div class="split"><div class="field"><label for="max-papers">每批论文上限</label><input type="number" id="max-papers" min="1" max="100"></div><div class="field"><label for="max-results">检索候选上限</label><input type="number" id="max-results" min="1" max="100"></div></div></div><div class="card"><h2>下载筛选模型与预算</h2><div id="key-status" class="notice"></div><div class="field"><label class="checkbox"><input type="checkbox" id="agent-enabled">启用下载筛选 Agent</label><p class="hint">仅发送检索任务与必要页面快照；不发送密钥或其他项目文件。</p></div><div class="field"><label for="provider">模型服务商</label><select id="provider"><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option><option value="siliconflow">硅基流动 (SiliconFlow)</option><option value="custom">自定义 OpenAI 兼容 / 中转站</option></select></div><div class="field"><label for="api-base">API 地址（默认留空，中转站必填）</label><input id="api-base" type="text" placeholder="留空使用所选服务商默认地址，可填 https://.../v1"></div><div class="field"><label for="model">模型名称（可自选或手动输入）</label><input id="model" type="text" list="dl-model-list" placeholder="选择或输入模型 ID"><datalist id="dl-model-list"></datalist></div><div class="split"><div class="field"><label for="max-calls">每批模型调用上限</label><input type="number" id="max-calls" min="0"></div><div class="field"><label for="max-tokens">每批 token 上限</label><input type="number" id="max-tokens" min="0"></div></div><p class="hint">达到预算保存进度。设置应用于新任务及手动继续的任务；不会自动开始调用。</p><button class="primary" id="save-settings">保存设置</button></div></div><div id="library-settings" class="card">
-<div class="spread"><h2>石河子大学图书馆 / CARSI 校外访问（第 4 级兜底）</h2><div class="actions"><button id="open-library-login">打开图书馆登录窗口</button><button class="primary" id="save-library">保存图书馆设置</button></div></div>
-<div id="library-cred-status" class="notice"></div>
-<p class="hint">当 OA 引擎/出版社、Google Scholar 与非 OA 备用来源均未拿齐正文或 SI 时自动触发。账号和密码仅安全保存至本地 <code>.env</code>（绝不写入配置文件或 Git），界面不回显明文密码。</p>
-<div class="split">
- <div>
-  <label class="checkbox"><input type="checkbox" id="library-enabled">启用石河子大学图书馆（CARSI）兜底下载</label>
-  <label>图书馆入口地址<input type="text" id="library-url" placeholder="https://lib.shzu.edu.cn/"></label>
-  <label>CARSI 机构名称<input type="text" id="library-institution" placeholder="Shihezi University"></label>
- </div>
- <div>
-  <label>统一身份认证账号（学号 / 工号）<input type="text" id="library-username" autocomplete="off" placeholder="留空表示保持已保存账号不变"></label>
-  <label>统一身份认证密码<input type="password" id="library-password" autocomplete="new-password" placeholder="留空表示保持已保存密码不变"></label>
-  <p class="hint">如遇动态滑块验证，可点击「打开图书馆登录窗口」手动完成一次登录并勾选 7 天免登录，后续任务将自动复用会话。</p>
- </div>
-</div>
-</div></section>
+</section>
 <div class="footnote">PRECISION MOLECULAR EDITING　 /　 本地科研工作台 · 来源可追溯</div></main><div id="toast" role="status"></div>
 <script>
 let mode='papers',activeJob=null,currentView='new',settings={},polling=false;
@@ -286,6 +535,12 @@ $('#save-library').onclick=safely(async()=>{
  toast('图书馆设置已保存');
  await loadSettings();
 });
+document.querySelectorAll('.settings-nav [data-spane]').forEach(btn=>btn.onclick=()=>{
+ const target=btn.dataset.spane;
+ document.querySelectorAll('.settings-nav [data-spane]').forEach(b=>b.classList.toggle('active',b===btn));
+ document.querySelectorAll('.settings-pane').forEach(p=>p.classList.toggle('active',p.id==='spane-'+target));
+});
+document.querySelectorAll('.save-dl-alias').forEach(btn=>btn.onclick=()=>$('#save-settings').click());
 $('#open-library-login').onclick=safely(async()=>{
  const r=await api('/api/library/login-window',{method:'POST',body:'{}'});
  toast(r.note||'已打开图书馆登录窗口');
