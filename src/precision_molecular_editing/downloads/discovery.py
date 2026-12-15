@@ -109,7 +109,7 @@ def enrich_oa_links(identifier, net, *, sources=None, email="open-access@precisi
             if clean not in seen_links:
                 seen_links.add(clean)
                 links.append({"url": clean, "role": "paper", "binding": binding})
-                return True
+            return True
         return False
 
     def _is_error_payload(obj) -> bool:

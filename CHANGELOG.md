@@ -2,6 +2,16 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.4] - 2026-12-15
+
+### 升级兼容与并发边界加固（Fixed）
+- **旧版配置升级自动收紧过滤**：从 `v0.3.0` 升级保留的旧 `configs/v2.json`（默认 `allowed_primary_classes = []` 且无显式放宽标记）在加载与省略类别导出时自动安全收紧为 `["skeletal_editing"]`，防止旧安装误导出普通氧化反应。
+- **连续结构裁决与重编译失效持久化**：`resolve()` 与 `v2-export` 统一通过 `_apply_tier_snapshot()` 校验并持久化 `state.exports_by_tier` 与 `state.invalidated_tiers`；发生过滤冲突或缺失时彻底清除脏条目并持久保持该档失效，连续多次裁决也不会错误重导出，仅在人工重新确认导出后解除。
+- **统一项目级读写锁顺序与 CLI 互斥**：引入 `updater.task_admission_lock` 与 `updater.operation_lock`（统一先取 `work/update.lock` 共享/独占文件锁，再取进程内 `_LIFECYCLE_LOCK`），彻底消除任务写入与派发之间的 409 竞争窗口；将 CLI `pipeline.run` / `resolve` 纳入同一项目级读写锁，实现 CLI 与网页更新双向互斥。
+- **补齐文件导入/预览互斥与 OA 重复链接状态**：更新期间拦截 `/api/import/{pid}` 与 `/api/v2/jobs/{jid}/dry-run`（返回 HTTP `409`）；多 OA 来源发现相同 PDF 链接时各自准确记为 `ok`，下载队列仍去重保留一份。
+
+---
+
 ## [0.3.3] - 2026-12-15
 
 ### 排版与审美精修（Polished）

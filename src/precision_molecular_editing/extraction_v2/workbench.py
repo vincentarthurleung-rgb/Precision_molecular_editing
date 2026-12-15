@@ -144,6 +144,12 @@ class V2WorkbenchService:
                 raise ValueError("缺少 configs/v2.template.json，请检查项目安装目录")
             saved = read(self.config)
             cfg = {**defaults, **saved, "model": {**defaults["model"], **saved.get("model", {})}}
+            # Upgrade safeguard: legacy v0.3.0 templates persisted allowed_primary_classes=[] as default.
+            # Without an explicit opt-out flag, tighten legacy empty lists to skeletal_editing.
+            if (cfg.get("allowed_primary_classes") == []
+                    and not cfg.get("allowed_primary_classes_unfiltered")):
+                from ..export_editpredict import DEFAULT_ALLOWED_PRIMARY_CLASSES
+                cfg["allowed_primary_classes"] = list(DEFAULT_ALLOWED_PRIMARY_CLASSES)
             if changes is not None:
                 if (not isinstance(changes, dict) or changes.keys() - FIELDS or
                         not isinstance(changes.get("model", {}), dict) or changes.get("model", {}).keys() - MODEL_FIELDS):
@@ -311,11 +317,10 @@ class V2WorkbenchService:
         from .. import updater
 
         try:
-            with updater._LIFECYCLE_LOCK:
-                updater.assert_no_update_running(self.project)
+            with updater.task_admission_lock(self.project):
                 self.active.add(jid)
-            progress("queued")
-            self.pool.submit(worker)
+                progress("queued")
+                self.pool.submit(worker)
         except Exception:
             self.active.discard(jid)
             stack.close()
@@ -467,7 +472,8 @@ class V2WorkbenchService:
         if "allowed_primary_classes" in data and data["allowed_primary_classes"] is not None:
             norm = normalize_allowed_classes(data["allowed_primary_classes"])
             cfg["allowed_primary_classes"] = [] if norm is None else list(norm)
-        elif "allowed_primary_classes" not in cfg or cfg.get("allowed_primary_classes") is None:
+        elif ("allowed_primary_classes" not in cfg or cfg.get("allowed_primary_classes") is None
+              or (cfg.get("allowed_primary_classes") == [] and not cfg.get("allowed_primary_classes_unfiltered"))):
             cfg["allowed_primary_classes"] = list(DEFAULT_ALLOWED_PRIMARY_CLASSES)
         if cfg["parquet"] and not find_spec("pyarrow"):
             raise ValueError("当前环境尚未安装 pyarrow，请关闭 Parquet 或安装可选依赖")

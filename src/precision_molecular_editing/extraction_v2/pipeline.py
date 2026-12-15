@@ -251,6 +251,9 @@ def _snapshot_tier_exports(root, state):
         if saved_has_filter and summary_has_filter and saved_filter != summary_filter:
             # Conflicting filter records: refuse to auto-export this tier.
             continue
+        if tier in (state.get("invalidated_tiers") or []) and not summary_has_filter:
+            # Previously invalidated due to conflict/missing filter; stay invalidated until explicit export.
+            continue
         if saved_has_filter:
             tier_cfg = dict(saved_entry)
             tier_cfg["allowed_primary_classes"] = saved_filter
@@ -262,8 +265,32 @@ def _snapshot_tier_exports(root, state):
     return result
 
 
+def _apply_tier_snapshot(root, state):
+    """Validate and persist per-tier filter state before any operation that invalidates summaries."""
+    tier_exports = _snapshot_tier_exports(root, state)
+    existing_tiers = [t for t in ("cross-verified", "human-reviewed") if (root/t).exists()]
+    invalidated = set(state.get("invalidated_tiers") or [])
+    for tier in ("cross-verified", "human-reviewed"):
+        if tier in tier_exports:
+            invalidated.discard(tier)
+        elif tier in existing_tiers or tier in (state.get("exports_by_tier") or {}):
+            invalidated.add(tier)
+    state["exports_by_tier"] = tier_exports
+    if invalidated:
+        state["invalidated_tiers"] = sorted(invalidated)
+    else:
+        state.pop("invalidated_tiers", None)
+    return existing_tiers, tier_exports
+
+
+def _project_root_for_lock() -> Path:
+    from ..downloads import config as dl_config
+    return Path(dl_config.PROJECT).resolve()
+
+
 def resolve(root, conflict_id, action, smiles=None, note="", mapper=None):
-    with locked(root):
+    from .. import updater
+    with updater.operation_lock(_project_root_for_lock()), locked(root):
         papers = layout.manifest_papers(root.parent/"eligible-manifest.json")
         state = load_state(root, papers)
         for job in state["jobs"]:
@@ -287,11 +314,8 @@ def resolve(root, conflict_id, action, smiles=None, note="", mapper=None):
                 from ..downloads.store import now
                 state["audit"].append({"time": now(), "conflict_id": conflict_id, "reaction_id": job["reaction_id"],
                                        "action": action, "note": note, "before": check, "after": graph["check"]})
-                # Snapshot existing tier filters BEFORE compile_state() invalidates old summary.json files.
-                existing_tiers = [t for t in ("cross-verified", "human-reviewed") if (root/t).exists()]
-                tier_exports = _snapshot_tier_exports(root, state)
-                if tier_exports:
-                    state["exports_by_tier"] = tier_exports
+                # Snapshot & persist validated tier filters BEFORE compile_state() invalidates old summary.json files.
+                existing_tiers, tier_exports = _apply_tier_snapshot(root, state)
                 result = compile_state(state, root, mapper or backend(state["ml"]))
                 for tier in existing_tiers:
                     tier_cfg = tier_exports.get(tier)
@@ -315,11 +339,12 @@ def export_settings(cfg):
 
 
 def run(cfg, command, tier="cross-verified", *, model=None, ocr=None, mapper=None, progress=None, lock_held=False):
+    from .. import updater
     manifest = Path(cfg["manifest"]).resolve()
     root = manifest.parent/"extraction_v2"
     if not manifest.is_file():
         raise ValueError("找不到放行清单 " + str(manifest))
-    with nullcontext() if lock_held else locked(root):
+    with updater.operation_lock(_project_root_for_lock()), (nullcontext() if lock_held else locked(root)):
         papers = layout.manifest_papers(manifest)
         cfg = dict(cfg)
         if cfg.get("molscribe_checkpoint"):
@@ -335,8 +360,14 @@ def run(cfg, command, tier="cross-verified", *, model=None, ocr=None, mapper=Non
                 saved_export = export_settings(cfg)
                 state["export"] = saved_export
                 state.setdefault("exports_by_tier", {})[tier] = saved_export
+                invalidated = [t for t in (state.get("invalidated_tiers") or []) if t != tier]
+                if invalidated:
+                    state["invalidated_tiers"] = invalidated
+                else:
+                    state.pop("invalidated_tiers", None)
                 atomic_write_json(root/"state.json", state)
                 return result
+            _apply_tier_snapshot(root, state)
             return compile_state(state, root, mapper or engine)
         windows, tasks = plan(papers, root)
         summary = {"papers": len(papers), "root": str(root), "nodes": dict(Counter(t["stage"] for t in tasks.values())),

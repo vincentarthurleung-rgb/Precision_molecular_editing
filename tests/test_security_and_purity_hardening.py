@@ -233,3 +233,115 @@ def test_generic_bond_matching_and_bilingual_title_dedup():
     assert fp is not None
     res = triage.hard_filter({"doi": "10.1002/ange.202519764", "title": title}, known_titles={fp})
     assert res["status"] == "already_collected"
+
+
+def test_v030_legacy_empty_allowed_classes_tightens_to_skeletal_editing(tmp_path, monkeypatch):
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    # Simulate legacy v0.3.0 configs/v2.json where default allowed_primary_classes was []
+    (tmp_path / "configs/v2.json").write_text(json.dumps({
+        "manifest": "outputs/downloads/jobs/X/eligible-manifest.json",
+        "model": {"enabled": False, "provider": "deepseek", "api_base": None, "model": None,
+                  "vision_endpoint": None, "vision_model": None, "max_calls": 10, "max_total_tokens": 30000},
+        "device": "auto", "molscribe_checkpoint": "weights/molscribe.pth",
+        "ml_service_url": None, "ml_port": 8766, "parquet": False, "drug_edit_kg": False,
+        "allowed_primary_classes": [], "reviewed_records": None,
+    }), encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env"}', encoding="utf-8")
+
+    app = create_app(cfg_path)
+    cfg = app.state.workbench.configuration()
+    assert cfg["allowed_primary_classes"] == ["skeletal_editing"]
+
+
+def test_consecutive_conflict_resolutions_keep_conflicting_tier_invalidated(tmp_path):
+    # Simulate conflicting state.exports_by_tier ([]) vs summary.json (["skeletal_editing"])
+    tier_dir = tmp_path / "cross-verified"
+    tier_dir.mkdir(parents=True)
+    (tier_dir / "summary.json").write_text(json.dumps({"allowed_primary_classes": ["skeletal_editing"]}), encoding="utf-8")
+    state = {"exports_by_tier": {"cross-verified": {"allowed_primary_classes": []}}}
+
+    # 1st resolution snapshot: detects conflict, clears dirty exports_by_tier, marks invalidated_tiers
+    _, tier_exports_1 = v2_pipeline._apply_tier_snapshot(tmp_path, state)
+    assert "cross-verified" not in tier_exports_1
+    assert "cross-verified" not in state["exports_by_tier"]
+    assert "cross-verified" in state.get("invalidated_tiers", [])
+
+    # Summary invalidated by compile_state()
+    (tier_dir / "summary.json").unlink()
+
+    # 2nd consecutive resolution: must STILL stay invalidated and refuse auto-export
+    _, tier_exports_2 = v2_pipeline._apply_tier_snapshot(tmp_path, state)
+    assert "cross-verified" not in tier_exports_2
+    assert "cross-verified" in state.get("invalidated_tiers", [])
+
+
+def test_cli_operation_lock_import_and_dry_run_mutex_with_update(tmp_path, monkeypatch):
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env"}', encoding="utf-8")
+
+    # 1. CLI operation_lock held -> update_lock must be blocked
+    with updater.operation_lock(tmp_path):
+        with pytest.raises(updater.UpdateBlockedError):
+            with updater._update_lock(tmp_path):
+                pass
+
+    # 2. Update lock held -> CLI operation_lock, /api/import, /api/v2/jobs/{jid}/dry-run must be blocked
+    app = create_app(cfg_path)
+    client = TestClient(app)
+    jid = app.state.service.create(inputs=["10.1038/s41467-025-62547-7"], mode="papers")
+    app.state.service.store.update_job(jid, "paused")
+    pid = app.state.service.store.papers(jid)[0]["id"]
+    with updater._update_lock(tmp_path, service=app.state.service, workbench=app.state.workbench):
+        with pytest.raises(updater.UpdateBlockedError):
+            with updater.operation_lock(tmp_path):
+                pass
+        imp = client.post(f"/api/import/{pid}?role=paper", files={"file": ("a.pdf", b"%PDF-1.4\n", "application/pdf")})
+        assert imp.status_code == 409
+        assert app.state.service.store.assets(pid) == []
+        dry = client.post(f"/api/v2/jobs/{jid}/dry-run")
+        assert dry.status_code == 409
+
+
+def test_oa_duplicate_links_across_sources_mark_all_finding_sources_ok():
+    shared_pdf = "https://europepmc.org/articles/PMC123456?pdf=render"
+
+    class SameLinkNet:
+        def get(self, url):
+            if "openalex" in url:
+                return json.dumps({
+                    "doi": "https://doi.org/10.1038/test",
+                    "best_oa_location": {"pdf_url": shared_pdf},
+                }).encode(), url, {}
+            if "unpaywall" in url:
+                return json.dumps({
+                    "doi": "10.1038/test",
+                    "best_oa_location": {"url_for_pdf": shared_pdf},
+                }).encode(), url, {}
+            if "europepmc" in url:
+                return json.dumps({
+                    "resultList": {"result": [{
+                        "doi": "10.1038/test",
+                        "pmcid": "PMC123456",
+                        "fullTextUrlList": {"fullTextUrl": [{"documentStyle": "pdf", "availabilityCode": "OA", "url": shared_pdf}]},
+                    }]}
+                }).encode(), url, {}
+            if "semanticscholar" in url:
+                return json.dumps({
+                    "externalIds": {"DOI": "10.1038/test"},
+                    "openAccessPdf": {"url": shared_pdf},
+                }).encode(), url, {}
+            return b"{}", url, {}
+
+    links, _, _, statuses = discovery.enrich_oa_links("10.1038/test", SameLinkNet())
+    assert len(links) == 1
+    assert statuses == {"openalex": "ok", "unpaywall": "ok", "europepmc": "ok", "semanticscholar": "ok"}

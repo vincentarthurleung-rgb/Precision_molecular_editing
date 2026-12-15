@@ -56,6 +56,13 @@ def clear_restarting(root: Path | None = None) -> None:
         _RESTARTING_ROOTS.discard(resolved)
 
 
+def _lock_path(root: Path | None = None) -> Path:
+    resolved = Path(root or PROJECT).resolve()
+    path = resolved / "work/update.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def assert_no_update_running(root: Path | None = None) -> None:
     resolved = str(Path(root or PROJECT).resolve())
     with _LIFECYCLE_LOCK:
@@ -68,22 +75,72 @@ def assert_no_update_running(root: Path | None = None) -> None:
         return
     with lock_path.open("a+") as handle:
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
             fcntl.flock(handle, fcntl.LOCK_UN)
         except BlockingIOError as exc:
             raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再操作") from exc
 
 
 @contextmanager
+def task_admission_lock(root: Path | None = None):
+    """Acquire shared file lock THEN in-process lifecycle lock (matches _update_lock order).
+
+    Guarantees that no update can grab LOCK_EX mid-admission between DB mutation and dispatch,
+    and prevents any write/dispatch during an active update or pending restart.
+    """
+    resolved = str(Path(root or PROJECT).resolve())
+    lock_path = _lock_path(Path(resolved))
+    with lock_path.open("a+") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再操作") from exc
+        try:
+            with _LIFECYCLE_LOCK:
+                if resolved in _ACTIVE_UPDATE_ROOTS:
+                    raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再操作")
+                if resolved in _RESTARTING_ROOTS:
+                    raise UpdateBlockedError("系统正在重启以应用更新，请等待重启完成后再操作")
+                yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+@contextmanager
+def operation_lock(root: Path | None = None):
+    """Hold shared project-level lock for long-running CLI or worker operations.
+
+    Blocks concurrent exclusive updates (LOCK_EX) and fails fast with UpdateBlockedError
+    if an update or restart is already in progress, without holding _LIFECYCLE_LOCK
+    across long I/O or model execution.
+    """
+    resolved = str(Path(root or PROJECT).resolve())
+    lock_path = _lock_path(Path(resolved))
+    with lock_path.open("a+") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再操作") from exc
+        try:
+            with _LIFECYCLE_LOCK:
+                if resolved in _ACTIVE_UPDATE_ROOTS:
+                    raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再操作")
+                if resolved in _RESTARTING_ROOTS:
+                    raise UpdateBlockedError("系统正在重启以应用更新，请等待重启完成后再操作")
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+@contextmanager
 def _update_lock(root: Path, *, service=None, workbench=None):
     resolved = str(Path(root).resolve())
-    lock_path = Path(resolved) / "work/update.lock"
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = _lock_path(Path(resolved))
     with lock_path.open("a+") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise UpdateBlockedError("已有更新任务正在执行，请稍后再试") from exc
+            raise UpdateBlockedError("已有更新或后台提取/下载任务正在执行，请等待完成后再更新") from exc
         try:
             with _LIFECYCLE_LOCK:
                 if resolved in _ACTIVE_UPDATE_ROOTS:

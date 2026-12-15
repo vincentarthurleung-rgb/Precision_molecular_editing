@@ -87,9 +87,14 @@ def create_app(config_path):
     async def update_blocked(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
-    def dispatch(jid):
-        with updater._LIFECYCLE_LOCK:
-            updater.assert_no_update_running(PROJECT)
+    def dispatch(jid, *, lock_held=False):
+        if lock_held:
+            current = futures.get(jid)
+            if current and not current.done():
+                return
+            futures[jid] = pool.submit(service.run, jid)
+            return
+        with updater.task_admission_lock(PROJECT):
             current = futures.get(jid)
             if current and not current.done():
                 return
@@ -179,10 +184,9 @@ def create_app(config_path):
             raise ValueError("无效任务字段")
         if len(json.dumps(data)) > 100000:
             raise ValueError("任务输入过大")
-        with updater._LIFECYCLE_LOCK:
-            updater.assert_no_update_running(PROJECT)
+        with updater.task_admission_lock(PROJECT):
             jid = service.create(**data)
-            dispatch(jid)
+            dispatch(jid, lock_held=True)
         return {"id": jid}
 
     @app.get("/api/jobs/{jid}")
@@ -192,10 +196,9 @@ def create_app(config_path):
     @app.post("/api/jobs/{jid}/select")
     async def select(jid: str, request: Request):
         ids = (await request.json()).get("paper_ids", [])
-        with updater._LIFECYCLE_LOCK:
-            updater.assert_no_update_running(PROJECT)
+        with updater.task_admission_lock(PROJECT):
             service.select(jid, ids)
-            dispatch(jid)
+            dispatch(jid, lock_held=True)
         return {"selected": len(ids)}
 
     @app.get("/api/triage/borderline")
@@ -209,8 +212,7 @@ def create_app(config_path):
         if not isinstance(data, dict) or set(data) - {"action", "note"}:
             raise ValueError("裁决请求无效")
         def _run_adjudicate():
-            with updater._LIFECYCLE_LOCK:
-                updater.assert_no_update_running(PROJECT)
+            with updater.task_admission_lock(PROJECT):
                 return service.adjudicate(pid, data.get("action"), data.get("note", ""))
         return await run_in_threadpool(_run_adjudicate)
 
@@ -220,8 +222,7 @@ def create_app(config_path):
 
     @app.post("/api/jobs/{jid}/{action}")
     def action(jid: str, action: str):
-        with updater._LIFECYCLE_LOCK:
-            updater.assert_no_update_running(PROJECT)
+        with updater.task_admission_lock(PROJECT):
             if action == "resume" and futures.get(jid) and not futures[jid].done():
                 raise ValueError("任务仍在结束当前请求，请稍后再继续")
             service.control(jid, action)
@@ -231,7 +232,7 @@ def create_app(config_path):
                     job_cfg[key] = service.cfg[key]
                 service.store.execute("UPDATE jobs SET config=? WHERE id=?", (json.dumps(job_cfg), jid))
                 service.store.event(jid, "resume_settings", {k: job_cfg[k] for k in ("max_calls", "max_total_tokens", "agent_enabled")})
-                dispatch(jid)
+                dispatch(jid, lock_held=True)
         return {"action": action}
 
     @app.post("/api/manual/{jid}")
@@ -265,7 +266,8 @@ def create_app(config_path):
         data = await file.read(limit + 1)
         if len(data) > limit:
             raise ValueError("文件超过大小限制")
-        aid = service.import_file(pid, role, data, file.filename or "import.pdf")
+        with updater.task_admission_lock(PROJECT):
+            aid = service.import_file(pid, role, data, file.filename or "import.pdf")
         return {"asset_id": aid}
 
     @app.get("/api/files/{aid}")
@@ -314,7 +316,8 @@ def create_app(config_path):
 
     @app.post("/api/v2/jobs/{jid}/dry-run")
     def v2_preview(jid: str):
-        return workbench.dry_run(jid)
+        with updater.task_admission_lock(PROJECT):
+            return workbench.dry_run(jid)
 
     @app.post("/api/v2/jobs/{jid}/run")
     def start_v2(jid: str, body: dict | None = None):
@@ -340,14 +343,12 @@ def create_app(config_path):
 
     @app.post("/api/v2/jobs/{jid}/records/{rid}/review")
     def review(jid: str, rid: str, body: dict):
-        with updater._LIFECYCLE_LOCK:
-            updater.assert_no_update_running(PROJECT)
+        with updater.task_admission_lock(PROJECT):
             return workbench.review_record(jid, rid, body)
 
     @app.post("/api/v2/jobs/{jid}/export")
     def dataset(jid: str, body: dict):
-        with updater._LIFECYCLE_LOCK:
-            updater.assert_no_update_running(PROJECT)
+        with updater.task_admission_lock(PROJECT):
             return workbench.export(jid, body)
 
     @app.get("/api/v2/jobs/{jid}/download/{tier}/{artifact}")
@@ -404,8 +405,7 @@ def create_app(config_path):
         if action == "manual" and (not isinstance(smiles, str) or not 0 < len(smiles) <= 2000):
             raise ValueError("请输入修正后的 SMILES")
         try:
-            with updater._LIFECYCLE_LOCK:
-                updater.assert_no_update_running(PROJECT)
+            with updater.task_admission_lock(PROJECT):
                 return resolve(conflict_root(jid), cid, action, smiles, note)
         except updater.UpdateBlockedError:
             raise
