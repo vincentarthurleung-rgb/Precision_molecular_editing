@@ -51,7 +51,16 @@
 <label for="reference-db">参考库路径（项目内，可选）</label><input id="reference-db" placeholder="留空仅查下载库">
 <p class="hint">若设置中已启用 DeepSeek，将共用任务预算并发送标题、摘要及少量正文和 SI 页面文本。未启用时由人工确认。</p>
 </details></div><div class="actions"><button class="primary" id="submit">创建下载任务 →</button><button id="preview">预览范围</button></div><div id="preview-result"></div></div><div><div class="card"><h2>从文献到可追溯的文件</h2><div class="flow"><span class="num">01</span><div><strong>Google Scholar 优先</strong><p>查找全文链接与其他版本，尝试公开来源。</p></div></div><div class="flow"><span class="num">02</span><div><strong>备用来源接续</strong><p>公开来源未取得正文后，尝试配置的 Sci-Hub 地址。</p></div></div><div class="flow"><span class="num">03</span><div><strong>正文与 SI 分别核对</strong><p>保留来源、文件哈希与待核对问题。</p></div></div></div><div class="notice">此阶段只获取文献。下载成功不代表身份已核对，也不会自动启动实验数据提取。</div></div></div></section>
-<section id="view-jobs" class="view"><div id="stats" class="stats"></div><div class="card"><div class="actions" style="justify-content:space-between;margin-bottom:14px"><h2 style="margin:0">下载任务</h2><button id="refresh">刷新</button></div><div id="job-list"></div></div><div id="job-detail"></div></section>
+<section id="view-jobs" class="view">
+ <div id="jobs-list-pane">
+  <div id="stats" class="stats"></div>
+  <div class="card">
+   <div class="actions" style="justify-content:space-between;margin-bottom:14px"><h2 style="margin:0">下载任务</h2><button id="refresh">刷新</button></div>
+   <div id="job-list"></div>
+  </div>
+ </div>
+ <div id="job-detail" hidden></div>
+</section>
 <section id="view-review" class="view"><div class="actions"><button id="refresh-review">刷新清单</button></div><div id="review-list"></div></section>
 <section id="view-library" class="view"><div class="card"><h2>文献与文件</h2><p class="hint">正文与 SI 独立登记；不同版本及待核对文件均保留。点击文件下载到本机。</p><div id="library-list"></div></div></section>
 <section class="view" id="view-extract">
@@ -427,12 +436,162 @@ if(mode==='topic' && $('#smart').checked) rules.triage={
 };
 return {...rules,mode,inputs:mode==='papers'?$('#papers').value.split('\n').map(x=>x.trim()).filter(Boolean):[],topic:mode==='topic'?$('#topic').value.trim():''}}
 $('#preview').onclick=safely(async()=>{let d=await api('/api/preview',{method:'POST',body:JSON.stringify(payload())});$('#preview-result').innerHTML=`<details open><summary>处理范围与预算（无网络、无模型调用）</summary><pre>${esc(JSON.stringify(d,null,2))}</pre></details>`});
-$('#submit').onclick=safely(async()=>{$('#submit').disabled=true;try{let d=await api('/api/jobs',{method:'POST',body:JSON.stringify(payload())});activeJob=d.id;switchView('jobs');await showJob(d.id)}finally{$('#submit').disabled=false}});
-async function refreshJobs(){try{let [jobs,ready]=await Promise.all([api('/api/jobs'),api('/api/v2/eligible-jobs')]);$('#stats').innerHTML=[['任务总数',jobs.length],['处理中',jobs.filter(j=>j.status==='running').length],['需要处理',jobs.filter(j=>!['running','queued','complete','cancelled'].includes(j.status)).length]].map(([label,n])=>`<div class="stat"><b>${n}</b><span>${label}</span></div>`).join('');$('#job-list').innerHTML=jobs.length?`<table><thead><tr><th>任务</th><th>创建时间</th><th>状态</th><th></th></tr></thead><tbody>${jobs.map(j=>`<tr><td><a href="#" data-job="${j.id}">${j.id}</a><small>${esc(j.error)}</small></td><td>${esc(new Date(j.created_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))}</td><td>${badge(j.status)}${ready.some(x=>x.jid===j.id)?'<button class="plain" data-extract="'+esc(j.id)+'">清单就绪 → 提取</button>':''}</td><td><button data-job="${j.id}">查看</button></td></tr>`).join('')}</tbody></table>`:'<div class="empty">还没有任务。从论文清单或研究主题开始。</div>';document.querySelectorAll('[data-job]').forEach(n=>n.onclick=safely(async e=>{e.preventDefault();activeJob=n.dataset.job;await showJob(activeJob)}));document.querySelectorAll('[data-extract]').forEach(b=>b.onclick=()=>{batchId=b.dataset.extract;switchView('extract')});if(activeJob)await showJob(activeJob)}catch(e){toast(e.message)}}
+let jobPaperFilter='all';
+function closeJobDetail(){
+ activeJob=null;
+ $('#job-detail').hidden=true;
+ $('#job-detail').innerHTML='';
+ $('#jobs-list-pane').hidden=false;
+}
+function openJobDetail(id){
+ activeJob=id;
+ jobPaperFilter='all';
+ $('#jobs-list-pane').hidden=true;
+ $('#job-detail').hidden=false;
+ return showJob(id);
+}
+$('#submit').onclick=safely(async()=>{$('#submit').disabled=true;try{let d=await api('/api/jobs',{method:'POST',body:JSON.stringify(payload())});switchView('jobs');await openJobDetail(d.id)}finally{$('#submit').disabled=false}});
+async function refreshJobs(){
+ try{
+  if(activeJob){await showJob(activeJob);return}
+  $('#jobs-list-pane').hidden=false;$('#job-detail').hidden=true;
+  let [jobs,ready]=await Promise.all([api('/api/jobs'),api('/api/v2/eligible-jobs')]);
+  $('#stats').innerHTML=[['任务总数',jobs.length],['处理中',jobs.filter(j=>j.status==='running').length],['需要处理',jobs.filter(j=>!['running','queued','complete','cancelled'].includes(j.status)).length]].map(([label,n])=>`<div class="stat"><b>${n}</b><span>${label}</span></div>`).join('');
+  $('#job-list').innerHTML=jobs.length?`<table><thead><tr><th>任务</th><th>创建时间</th><th>状态</th><th></th></tr></thead><tbody>${jobs.map(j=>`<tr><td><a href="#" data-job="${j.id}"><strong>${j.id}</strong></a><small>${esc(j.topic||j.error||'')}</small></td><td>${esc(new Date(j.created_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))}</td><td>${badge(j.status)}${ready.some(x=>x.jid===j.id)?' <button class="plain" data-extract="'+esc(j.id)+'">清单就绪 → 提取</button>':''}</td><td style="text-align:right"><button data-job="${j.id}">查看详情 →</button></td></tr>`).join('')}</tbody></table>`:'<div class="empty">还没有任务。从论文清单或研究主题开始。</div>';
+  document.querySelectorAll('[data-job]').forEach(n=>n.onclick=safely(async e=>{e.preventDefault();await openJobDetail(n.dataset.job)}));
+  document.querySelectorAll('[data-extract]').forEach(b=>b.onclick=()=>{batchId=b.dataset.extract;switchView('extract')});
+ }catch(e){toast(e.message)}
+}
 $('#refresh').onclick=refreshJobs;
-function paperRows(papers,selectable=false){return `<table><thead><tr>${selectable?'<th>选择</th>':''}<th>论文</th><th>正文</th><th>SI</th><th>文件／导入</th></tr></thead><tbody>${papers.map(p=>`<tr>${selectable?`<td><input aria-label="选择论文" type="checkbox" class="paper-choice" value="${p.id}" ${p.selected?'checked':''}></td>`:''}<td><div class="paper-title">${esc(p.data.title||p.data.doi||p.data.url)}</div><small>${esc(p.data.doi||'DOI 待核对')}</small>${badge(p.status)}${p.data.triage?badge(p.data.triage.status):""}${p.data.blocked_steps?.map(b=>`<small>${esc(({captcha:'需要人工验证',login_required:'需要登录',rate_limited:'来源限流',access_restricted:'访问受限'})[b.reason]||b.reason)} · ${esc((()=>{try{return new URL(b.url).hostname}catch{return '来源页面'}})())}</small>`).join('')||''}</td><td>${badge(p.data.paper_status||'not_found')}</td><td>${badge(p.data.si_status||'not_found_not_proven_absent')}</td><td>${p.assets.map(a=>`<div><a href="/api/files/${a.id}" target="_blank" rel="noopener">${esc(a.data.source_link_text||(a.role==='si'?'SI':'正文'))} · ${a.sha256.slice(0,8)}</a> ${badge(a.data.identity.status)}<small>${esc(a.data.identity.reason)}</small></div>`).join('')}<div class="actions" style="margin-top:8px"><button data-import="${p.id}" data-role="paper">导入正文</button><button data-import="${p.id}" data-role="si">导入SI</button></div></td></tr>`).join('')}</tbody></table>`}
+function explainPaper(p){
+ const t=p.data.triage||p.data.pre_triage||{};
+ const st=t.status||'';
+ const conflict=p.assets.find(a=>a.data?.identity?.status==='conflict');
+ if(conflict)return '文件身份冲突：下载到的 PDF 与目标 DOI 不一致（已拦截），请核对或手动导入正确文件。';
+ if(st==='pre_borderline')return '待初筛审核：'+(t.reason||'模型判定为边界论文，需人工确认是否加入下载队列。');
+ if(st==='post_borderline')return '待全文门禁审核：'+(t.reason||'缺少正文/SI 或实验依据待人工确认。');
+ if(st==='eligible_for_extraction')return '已通过门禁，可进入 V2 提取。';
+ if(['pre_rejected','post_rejected','human_rejected'].includes(st))return '已拦截：'+(t.reason||'不符合目标筛选规则。');
+ if(st==='already_collected')return '已去重：'+(t.reason||'本地或参考库已存在相同文献。');
+ if(p.data.blocked_steps?.length){
+  const b=p.data.blocked_steps[0];
+  const map={captcha:'触发验证码（需人工验证）',login_required:'需要机构或出版社登录',rate_limited:'来源限流',access_restricted:'付费墙或访问受限'};
+  let host='';try{host=' · '+new URL(b.url).hostname}catch{}
+  return '下载受阻：'+(map[b.reason]||b.reason)+host+'，可打开浏览器处理或手动导入 PDF。';
+ }
+ if(p.status==='complete')return '正文与 SI 均已下载并核对通过。';
+ if(p.status==='partial')return '仅获取到部分文件（缺少正文或 SI），可手动补导。';
+ return '';
+}
+function paperRows(papers,selectable=false){
+ return `<table><thead><tr>${selectable?'<th>选择</th>':''}<th>论文与结论</th><th>正文</th><th>SI</th><th>文件／操作</th></tr></thead><tbody>${papers.map(p=>{
+  const t=p.data.triage||{};
+  const reason=explainPaper(p);
+  const needReview=['pre_borderline','post_borderline'].includes(t.status);
+  return `<tr>${selectable?`<td><input aria-label="选择论文" type="checkbox" class="paper-choice" value="${p.id}" ${p.selected?'checked':''}></td>`:''}<td><div class="paper-title">${esc(p.data.title||p.data.doi||p.data.url)}</div><small>${esc(p.data.doi||'DOI 待核对')}</small> ${badge(p.status)} ${t.status?badge(t.status):''}${reason?'<span class="paper-reason">'+esc(reason)+'</span>':''}</td><td>${badge(p.data.paper_status||'not_found')}</td><td>${badge(p.data.si_status||'not_found_not_proven_absent')}</td><td>${p.assets.map(a=>`<div><a href="/api/files/${a.id}" target="_blank" rel="noopener">${esc(a.data.source_link_text||(a.role==='si'?'SI':'正文'))} · ${a.sha256.slice(0,8)}</a> ${badge(a.data.identity.status)}</div>`).join('')}<div class="actions" style="margin-top:8px">${needReview?'<button class="primary" data-go="review">去审核</button>':''}<button data-import="${p.id}" data-role="paper">导入正文</button><button data-import="${p.id}" data-role="si">导入SI</button></div></td></tr>`;
+ }).join('')}</tbody></table>`;
+}
 function bindImports(root){root.querySelectorAll('[data-import]').forEach(b=>b.onclick=()=>{let input=document.createElement('input');input.type='file';input.accept='.pdf,.zip';input.onchange=safely(async()=>{if(!input.files.length)return;let data=new FormData();data.append('file',input.files[0]);await api(`/api/import/${b.dataset.import}?role=${b.dataset.role}`,{method:'POST',body:data});toast('文件已导入，身份核对结果已保存');if(currentView==='library')refreshLibrary();else showJob(activeJob)});input.click()})}
-async function showJob(id){let d=await api('/api/jobs/'+id);if(activeJob!==id)return;let wasOpen=$('#job-detail details')?.open;let select=d.status==='awaiting_selection';let u=d.usage||{};$('#job-detail').innerHTML=`<div class="card"><div class="actions" style="justify-content:space-between"><h2 style="margin:0">任务 ${esc(id)}</h2>${badge(d.status)}</div><p class="hint">${esc(d.topic||'论文清单')}　·　模型实际调用 ${u.actual_dispatch_attempts_total||0} 次　·　已报告 tokens ${u.reported_usage?.total_tokens||0} ${u.usage_complete===false?'（用量不完整）':''}</p><div class="actions"><button data-action="pause">暂停</button><button data-action="resume">继续／重试</button><button data-action="cancel">取消</button><a href="/api/manifests/${id}" target="_blank" rel="noopener">查看 manifest ↗</a></div>${decisionSummary(d)}${d.error?`<div class="notice" style="margin-top:16px">${esc(d.error)}</div>`:''}<div style="margin-top:20px">${d.papers.length?paperRows(d.papers,select):'<div class="empty">正在准备检索结果。遇到访问限制时将在下方显示。</div>'}</div>${select?'<button class="primary" id="download-selected" style="margin-top:16px">下载勾选的论文 →</button>':''}<details style="margin-top:20px" ${wasOpen?'open':''}><summary>来源尝试与操作记录（最近300项）</summary>${d.events.map(e=>`<div class="step"><small>${esc(new Date(e.time).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))} · ${esc(e.stage)}</small><div>${esc(JSON.stringify(e.data))}</div>${e.stage==='blocked'?`<button data-manual="${esc(e.data.url)}">打开独立浏览器，人工处理</button>`:''}</div>`).join('')}</details></div>`;$('#job-detail').querySelectorAll('[data-action]').forEach(b=>b.onclick=safely(async()=>{await api(`/api/jobs/${id}/${b.dataset.action}`,{method:'POST'});toast('操作已记录，当前网络请求结束后生效');refreshJobs()}));$('#job-detail').querySelectorAll('[data-manual]').forEach(b=>b.onclick=safely(async()=>{let r=await api('/api/manual/'+id,{method:'POST',body:JSON.stringify({url:b.dataset.manual})});toast(r.note)}));if(select)$('#download-selected').onclick=safely(async()=>{let ids=[...document.querySelectorAll('.paper-choice:checked')].map(x=>x.value);await api(`/api/jobs/${id}/select`,{method:'POST',body:JSON.stringify({paper_ids:ids})});refreshJobs()});bindImports($('#job-detail'))}
+function buildDiagnostics(d){
+ const ps=d.papers||[];
+ const preB=ps.filter(p=>p.data.triage?.status==='pre_borderline');
+ const postB=ps.filter(p=>p.data.triage?.status==='post_borderline');
+ const conflicts=ps.filter(p=>p.assets?.some(a=>a.data?.identity?.status==='conflict'));
+ const blocked=ps.filter(p=>p.status==='blocked'||(p.data.blocked_steps?.length&&p.data.paper_status!=='verified'));
+ const eligible=ps.filter(p=>p.data.triage?.status==='eligible_for_extraction');
+ const items=[];
+ if(d.error){
+  items.push({cls:'bad',title:'任务异常中断',desc:d.error,btn:'<button data-action="resume">重试任务</button>'});
+ }
+ if(d.status==='awaiting_selection'){
+  items.push({cls:'warn',title:'请勾选要下载的候选论文',desc:'检索已完成，请在下方列表中勾选目标论文后点击「下载勾选的论文」。',btn:''});
+ }
+ if(preB.length||postB.length){
+  const parts=[];
+  if(preB.length)parts.push(preB.length+' 篇需在下载前确认是否符合主题范围');
+  if(postB.length)parts.push(postB.length+' 篇需在下载后确认正文/SI 与实验产率');
+  items.push({cls:'warn',title:'需要人工审核：共 '+(preB.length+postB.length)+' 篇边界文献',desc:parts.join('；')+'。审核放行后即可继续下载或进入提取。',btn:'<button class="primary" data-go="review">前往边界文献审核 →</button>'});
+ }
+ if(conflicts.length){
+  items.push({cls:'bad',title:'拦截了 '+conflicts.length+' 篇身份冲突文件',desc:'下载到的 PDF 前两页 DOI 与目标论文不符（通常为同页推荐文章），系统已自动拦截防污染；请手动导入正确 PDF。',btn:''});
+ }
+ if(blocked.length){
+  const firstUrl=blocked.find(p=>p.data.blocked_steps?.length)?.data.blocked_steps[0]?.url||'';
+  items.push({cls:'warn',title:'有 '+blocked.length+' 篇论文下载受阻（付费墙 / 验证码 / 限流）',desc:'建议在设置页启用「石河子大学图书馆（CARSI）」兜底并先登录一次，或点击右侧按钮人工处理，也可直接手动导入正文与 SI。',btn:(firstUrl?'<button data-manual="'+esc(firstUrl)+'">打开浏览器人工处理</button> ':'')+'<button data-go="settings">去配置图书馆</button>'});
+ }
+ if(eligible.length){
+  items.push({cls:'good',title:'已有 '+eligible.length+' 篇论文通过全文门禁，可直接提取',desc:'正文与 SI 均已核对通过，点击右侧按钮立即进入 V2 实验数据提取流水线。',btn:'<button class="primary" data-extract="'+esc(d.id)+'">前往提取流水线 →</button>'});
+ }
+ if(!items.length){
+  if(['running','queued'].includes(d.status))items.push({cls:'',title:'任务正在后台执行中',desc:'系统正在自动检索、下载与核对文献身份，页面会自动刷新进度。',btn:''});
+  else items.push({cls:'good',title:'当前没有待处理问题',desc:'所有候选论文均已完成处理或按规则拦截。',btn:''});
+ }
+ return '<div class="diag-list">'+items.map(it=>`<div class="diag-item ${it.cls?'is-'+it.cls:''}"><div><strong>${esc(it.title)}</strong><p>${esc(it.desc)}</p></div><div class="actions">${it.btn}</div></div>`).join('')+'</div>';
+}
+async function showJob(id){
+ let d=await api('/api/jobs/'+id);
+ if(activeJob!==id)return;
+ let logOpen=$('#job-detail details.tech-log')?.open;
+ let select=d.status==='awaiting_selection';
+ let u=d.usage||{};
+ const ps=d.papers||[];
+ const needAction=p=>{const st=p.data.triage?.status||'';return ['pre_borderline','post_borderline'].includes(st)||p.status==='blocked'||p.status==='needs_review'||p.assets?.some(a=>a.data?.identity?.status==='conflict')};
+ const passed=p=>p.data.triage?.status==='eligible_for_extraction'||p.status==='complete';
+ const rejected=p=>['pre_rejected','post_rejected','human_rejected','already_collected'].includes(p.data.triage?.status||'');
+ const counts={all:ps.length,action:ps.filter(needAction).length,passed:ps.filter(passed).length,rejected:ps.filter(rejected).length};
+ const filtered=jobPaperFilter==='action'?ps.filter(needAction):jobPaperFilter==='passed'?ps.filter(passed):jobPaperFilter==='rejected'?ps.filter(rejected):ps;
+ const eligibleCount=ps.filter(p=>p.data.triage?.status==='eligible_for_extraction').length;
+ $('#job-detail').innerHTML=`
+  <div class="job-back-bar">
+   <button type="button" class="back-btn" id="back-to-jobs">← 返回任务列表</button>
+   <div class="actions">
+    <button data-action="resume">继续／重试</button>
+    <button data-action="pause">暂停</button>
+    <button data-action="cancel">取消</button>
+    <a class="plain" href="/api/manifests/${esc(id)}" target="_blank" rel="noopener">Manifest ↗</a>
+    ${eligibleCount?'<button class="primary" data-extract="'+esc(id)+'">进入 V2 提取 →</button>':''}
+   </div>
+  </div>
+  <div class="card job-hero">
+   <div class="job-hero-head">
+    <div>
+     <h2>任务 ${esc(id)} ${badge(d.status)}</h2>
+     <p class="job-hero-meta">${esc(d.topic||'论文清单')} · 模型调用 ${u.actual_dispatch_attempts_total||0} 次 · Token ${nums(u.reported_usage?.total_tokens||0)}</p>
+    </div>
+   </div>
+   <div class="job-kpi">
+    <div><span>候选论文总数</span><b>${nums(ps.length)}</b></div>
+    <div><span>需人工审核 / 处理</span><b>${nums(counts.action)}</b></div>
+    <div><span>正文已核对 / 通过门禁</span><b>${nums(ps.filter(p=>p.data.paper_status==='verified').length)} / ${nums(eligibleCount)}</b></div>
+    <div><span>已自动拦截 / 去重</span><b>${nums(counts.rejected)}</b></div>
+   </div>
+   ${buildDiagnostics(d)}
+  </div>
+  <div class="card">
+   <div class="paper-filter-bar">
+    <h2 style="margin:0">论文处理明细</h2>
+    <div class="tabs">
+     <button type="button" class="${jobPaperFilter==='all'?'active':''}" data-pfilter="all">全部 (${counts.all})</button>
+     <button type="button" class="${jobPaperFilter==='action'?'active':''}" data-pfilter="action">需处理 / 待审核 (${counts.action})</button>
+     <button type="button" class="${jobPaperFilter==='passed'?'active':''}" data-pfilter="passed">已通过 (${counts.passed})</button>
+     <button type="button" class="${jobPaperFilter==='rejected'?'active':''}" data-pfilter="rejected">已拦截 / 去重 (${counts.rejected})</button>
+    </div>
+   </div>
+   ${filtered.length?paperRows(filtered,select):'<div class="empty">当前筛选条件下暂无论文。</div>'}
+   ${select?'<button class="primary" id="download-selected" style="margin-top:16px">下载勾选的论文 →</button>':''}
+  </div>
+  <details class="card tech-log" style="padding:18px 24px" ${logOpen?'open':''}>
+   <summary>查看技术日志与来源尝试记录（最近 ${d.events.length} 条）</summary>
+   <div style="margin-top:12px">${d.events.map(e=>`<div class="step"><small>${esc(new Date(e.time).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))} · ${esc(e.stage)}</small><div>${esc(JSON.stringify(e.data))}</div>${e.stage==='blocked'?`<button data-manual="${esc(e.data.url)}">打开独立浏览器，人工处理</button>`:''}</div>`).join('')}</div>
+  </details>`;
+ $('#back-to-jobs').onclick=()=>{closeJobDetail();refreshJobs()};
+ $('#job-detail').querySelectorAll('[data-pfilter]').forEach(b=>b.onclick=()=>{jobPaperFilter=b.dataset.pfilter;showJob(id)});
+ $('#job-detail').querySelectorAll('[data-extract]').forEach(b=>b.onclick=()=>{batchId=b.dataset.extract;switchView('extract')});
+ $('#job-detail').querySelectorAll('[data-action]').forEach(b=>b.onclick=safely(async()=>{await api(`/api/jobs/${id}/${b.dataset.action}`,{method:'POST'});toast('操作已记录，当前网络请求结束后生效');showJob(id)}));
+ $('#job-detail').querySelectorAll('[data-manual]').forEach(b=>b.onclick=safely(async()=>{let r=await api('/api/manual/'+id,{method:'POST',body:JSON.stringify({url:b.dataset.manual})});toast(r.note)}));
+ if(select)$('#download-selected').onclick=safely(async()=>{let ids=[...document.querySelectorAll('.paper-choice:checked')].map(x=>x.value);await api(`/api/jobs/${id}/select`,{method:'POST',body:JSON.stringify({paper_ids:ids})});showJob(id)});
+ bindImports($('#job-detail'));
+}
 Object.assign(names,{pre_borderline:'下载前待确认',post_borderline:'全文待确认',human_rejected:'人工剔除',
  human_approved:'人工通过初筛',eligible_for_extraction:'可进入抽取',pre_auto_approved:'自动通过初筛',
  pre_rejected:'初筛拦截',post_rejected:'全文拦截',already_collected:'已收录',gate_pending:'等待重新复核'});
@@ -467,7 +626,7 @@ const refreshReview=safely(async()=>{
   const panel=b.parentElement;
   const result=await api('/api/triage/'+panel.dataset.pid+'/resolve',{method:'POST',body:JSON.stringify({action:b.dataset.resolve,note:panel.querySelector('textarea').value})});
   await refreshReview();
-  if(result.queued){activeJob=result.job_id;switchView('jobs');toast('已加入队列，点击继续／重试开始下载');}
+  if(result.queued){switchView('jobs');await openJobDetail(result.job_id);toast('已加入队列，点击继续／重试开始下载');}
   else toast('裁决已记录');
  }));
 });

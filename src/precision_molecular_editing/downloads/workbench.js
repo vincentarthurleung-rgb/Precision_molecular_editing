@@ -34,7 +34,7 @@ const overview=safely(async()=>{
 });
 document.addEventListener('click',e=>{
  const b=e.target.closest('[data-tab],[data-go]');
- if(b){if(b.closest('#overview'))batchId='';switchView(b.dataset.tab||b.dataset.go)}
+ if(b){if(b.closest('#overview'))batchId='';if(b.dataset.tab==='jobs'&&typeof closeJobDetail==='function')closeJobDetail();switchView(b.dataset.tab||b.dataset.go)}
 });
 function switchView(view){
  currentView=view;const seq=++refreshId;
@@ -47,7 +47,7 @@ function switchView(view){
  hide('#discover-tabs',group!=='new');hide('#audit-tabs',group!=='conflicts');
  hide('#batch-bar',true);hide('#no-batch',true);
  window.scrollTo(0,0);overview();
- if(view==='jobs')refreshJobs();
+ if(view==='jobs'){if(typeof closeJobDetail==='function'&&!activeJob)closeJobDetail();refreshJobs()}
  if(view==='review')refreshReview();
  if(view==='library')refreshLibrary();
  if(view==='settings'){safely(loadSettings)();safely(loadV2Settings)();safely(loadSystemVersion)()}
