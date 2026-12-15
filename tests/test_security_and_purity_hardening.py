@@ -574,9 +574,9 @@ def test_interrupted_export_followed_by_review_reset_preserves_filter_invalidati
 
 
 def test_desktop_restart_failure_releases_exclusive_lock(tmp_path, monkeypatch):
-    from pathlib import Path
+    import os
     import threading
-    from precision_molecular_editing.desktop import RESTART_MARKER
+    from precision_molecular_editing.desktop import RESTART_MARKER, RESTART_MARKER_TOKEN, is_valid_restart_marker
 
     monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
     monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
@@ -588,19 +588,27 @@ def test_desktop_restart_failure_releases_exclusive_lock(tmp_path, monkeypatch):
     cfg_path.write_text('{"root":"outputs/downloads","env_file":".env"}', encoding="utf-8")
     client = TestClient(create_app(cfg_path), raise_server_exceptions=False)
 
-    real_write_text = Path.write_text
+    # 0-byte or truncated marker must never be considered valid by the desktop watcher.
+    empty_marker = tmp_path / "work" / "empty_probe"
+    empty_marker.parent.mkdir(parents=True, exist_ok=True)
+    empty_marker.write_text("", encoding="utf-8")
+    assert is_valid_restart_marker(empty_marker) is False
+
+    # Simulate an I/O error right after the temp file is created (before atomic publish).
+    real_replace = os.replace
     fail_once = {"flag": True}
 
-    def flaky_write_text(self, *args, **kwargs):
-        if fail_once["flag"] and self.name == RESTART_MARKER:
+    def flaky_replace(src, dst):
+        if fail_once["flag"] and str(dst).endswith(RESTART_MARKER):
             fail_once["flag"] = False
-            raise OSError("simulated marker write failure")
-        return real_write_text(self, *args, **kwargs)
+            raise OSError("simulated atomic marker publish failure")
+        return real_replace(src, dst)
 
-    monkeypatch.setattr(Path, "write_text", flaky_write_text)
+    monkeypatch.setattr(os, "replace", flaky_replace)
     resp = client.post("/api/system/restart")
     assert resp.status_code == 500
     assert not (tmp_path / "work" / RESTART_MARKER).exists()
+    assert not list((tmp_path / "work").glob(f"{RESTART_MARKER}.*.tmp"))
 
     # Exclusive lock and _RESTARTING_ROOTS must have been released on error.
     updater.assert_no_update_running(tmp_path)
@@ -624,6 +632,9 @@ def test_desktop_restart_failure_releases_exclusive_lock(tmp_path, monkeypatch):
         assert retry.status_code == 200
         assert retry.json()["restarting"] is True
         assert started == [0.25]
+        marker_path = tmp_path / "work" / RESTART_MARKER
+        assert is_valid_restart_marker(marker_path) is True
+        assert marker_path.read_text(encoding="utf-8").strip() == RESTART_MARKER_TOKEN
     finally:
         updater.clear_restarting(tmp_path)
 
@@ -659,5 +670,189 @@ def test_ui_html_surfaces_batch_limit_deferred_papers():
     html = ui_path.read_text(encoding="utf-8")
     assert "function paperDeferredByBatch(p,job)" in html
     assert "if(d.status==='batch_limit')" in html
-    assert "继续下一批" in html
+    assert 'data-action="continue">继续下一批' in html
     assert "paperRows(filtered,select,d)" in html
+
+
+def test_repeated_state_write_failure_during_export_and_resolve_never_reverts_filter(tmp_path, monkeypatch):
+    from precision_molecular_editing.extraction_v2 import layout
+    from precision_molecular_editing.sources import digest
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    job_dir = tmp_path / "outputs/downloads/jobs/j_double_fail"
+    v2_root = job_dir / "extraction_v2"
+    (v2_root / "cross-verified").mkdir(parents=True, exist_ok=True)
+
+    pdf_path = job_dir / "paper.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%test\n")
+    pdf_sha = layout.sha(pdf_path)
+    triage_rep = {"status": "eligible_for_extraction", "asset_hashes": {"a1": pdf_sha}}
+    papers = [
+        {
+            "id": "p1",
+            "doi": "10.1038/test",
+            "triage_report": triage_rep,
+            "data": {"doi": "10.1038/test", "triage": triage_rep},
+            "assets": [
+                {
+                    "id": "a1",
+                    "role": "paper",
+                    "path": str(pdf_path),
+                    "sha256": pdf_sha,
+                    "data": {"identity": {"status": "verified"}, "content_type": "application/pdf"},
+                }
+            ],
+        }
+    ]
+    manifest_path = job_dir / "eligible-manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "schema": "pme.acquisition.v1",
+                "job_id": "j_double_fail",
+                "triage_report": {"profile": {"enabled": True}},
+                "papers": papers,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Simulate state after interrupted skeletal_editing export: summary.json has skeletal_editing,
+    # while state.json still holds the older explicit unfiltered export config.
+    (v2_root / "cross-verified" / "summary.json").write_text(
+        json.dumps({"tier": "cross-verified", "allowed_primary_classes": ["skeletal_editing"]}),
+        encoding="utf-8",
+    )
+    state = {
+        "manifest_hash": digest(layout.manifest_papers(manifest_path)),
+        "compiled_hashes": {},
+        "mappings": {},
+        "audit": [],
+        "resolutions": {},
+        "ml": {},
+        "exports_by_tier": {
+            "cross-verified": {
+                "allowed_primary_classes": [],
+                "allowed_primary_classes_unfiltered": True,
+            }
+        },
+        "jobs": [
+            {
+                "reaction_id": "r1",
+                "paper_id": "p1",
+                "paper_doi": "10.1038/test",
+                "paper_hash": digest(papers[0]),
+                "category": "core_skeletal_editing",
+                "conditions": {"reagents": [], "solvents": [], "temperature": "", "time": "", "atmosphere": ""},
+                "fact": {
+                    "yield_literal": "82%",
+                    "performed": True,
+                    "observed_properties": [],
+                    "evidence_quote": "afforded product in 82% yield",
+                    "target_status": "detected",
+                },
+                "graphs": {
+                    "substrate": {
+                        "conflict_id": "c1",
+                        "image_sha256": "img1",
+                        "check": {
+                            "status": "structure_conflict",
+                            "ocsr": "CCO",
+                            "vision": "CC=O",
+                            "formula": None,
+                            "exact_mass": None,
+                        },
+                    }
+                },
+            }
+        ],
+    }
+    (v2_root / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    # Persistent state.json write failure during first resolve() must NOT delete summary.json!
+    real_atomic_write = v2_pipeline.atomic_write_json
+    block_writes = {"flag": True}
+
+    def flaky_atomic_write(path, payload):
+        if block_writes["flag"] and path.name == "state.json":
+            raise OSError("simulated persistent disk failure")
+        return real_atomic_write(path, payload)
+
+    class DummyChemIR:
+        def validate(self, record):
+            return []
+
+    monkeypatch.setattr(v2_pipeline, "ChemIR", DummyChemIR)
+    monkeypatch.setattr(v2_pipeline, "compile_record", lambda row, fact: {"reaction_id": row["reaction_id"]})
+    monkeypatch.setattr(v2_pipeline, "atomic_write_json", flaky_atomic_write)
+    with pytest.raises(OSError, match="simulated persistent disk failure"):
+        v2_pipeline.resolve(v2_root, "c1", "exclude", mapper=object())
+
+    # Conflict evidence in summary.json MUST still be intact on disk!
+    assert (v2_root / "cross-verified" / "summary.json").is_file()
+    still_on_disk = json.loads((v2_root / "state.json").read_text(encoding="utf-8"))
+    assert still_on_disk["jobs"][0].get("excluded") is not True
+
+    # Recover writes and retry resolve(): must persist invalidated_tiers and NEVER auto-export.
+    block_writes["flag"] = False
+    v2_pipeline.resolve(v2_root, "c1", "exclude", mapper=object())
+    final_state = json.loads((v2_root / "state.json").read_text(encoding="utf-8"))
+    assert "cross-verified" in (final_state.get("invalidated_tiers") or [])
+    assert "cross-verified" not in (final_state.get("exports_by_tier") or {})
+    assert not (v2_root / "cross-verified" / "summary.json").exists()
+    assert not (v2_root / "cross-verified" / "editpredict_dataset.jsonl").exists()
+
+
+def test_continue_batch_advances_to_second_paper_when_first_is_partial(tmp_path, monkeypatch):
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg = dl_config.validate(
+        {
+            "root": str(tmp_path / "outputs/downloads"),
+            "env_file": str(tmp_path / ".env"),
+            "mode": "papers",
+            "inputs": ["10.1038/first-partial", "10.1038/second-queued"],
+            "max_papers": 1,
+        }
+    )
+    svc = Service(cfg)
+    jid = svc.create()
+
+    dispatched = []
+
+    def fake_paper(self, job_id, paper, cfg_, net, browser, agent):
+        dispatched.append(paper["data"]["doi"])
+        if paper["data"]["doi"] == "10.1038/first-partial":
+            paper["data"]["paper_status"] = "verified"
+            paper["data"]["si_status"] = "not_found_not_proven_absent"
+            self.store.update_paper(paper["id"], paper["data"], "partial")
+        else:
+            paper["data"]["paper_status"] = "verified"
+            paper["data"]["si_status"] = "verified"
+            self.store.update_paper(paper["id"], paper["data"], "complete")
+
+    monkeypatch.setattr(Service, "_paper", fake_paper)
+    monkeypatch.setattr(Service, "_has", lambda self, pid, role: self.store.paper(pid)["status"] == "complete")
+
+    # Batch 1: processes paper 1 (partial), defers paper 2 (queued) -> batch_limit.
+    res1 = svc.run(jid)
+    assert res1["status"] == "batch_limit"
+    assert dispatched == ["10.1038/first-partial"]
+
+    # Clicking "继续下一批" (continue) must advance to paper 2, NOT re-run paper 1!
+    svc.control(jid, "continue")
+    res2 = svc.run(jid)
+    assert dispatched == ["10.1038/first-partial", "10.1038/second-queued"]
+    assert res2["status"] == "needs_attention"
+    statuses = {p["data"]["doi"]: p["status"] for p in svc.store.papers(jid)}
+    assert statuses == {"10.1038/first-partial": "partial", "10.1038/second-queued": "complete"}
+
+    # Even if resume is called while paper 1 is partial and a fresh paper 3 is queued,
+    # never-attempted paper 3 must run BEFORE paper 1 is retried (zero starvation).
+    svc.store.add_paper(jid, "doi:10.1038/third-fresh", {"doi": "10.1038/third-fresh", "si_urls": []}, selected=True)
+    svc.control(jid, "resume")
+    res3 = svc.run(jid)
+    assert res3["status"] == "batch_limit"
+    assert dispatched[-1] == "10.1038/third-fresh"

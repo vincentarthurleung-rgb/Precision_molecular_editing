@@ -17,6 +17,16 @@ from .downloads.config import PROJECT, load
 from .runtime import port_status
 
 RESTART_MARKER = ".desktop_restart_requested"
+RESTART_MARKER_TOKEN = "pme-restart-v1"
+
+
+def is_valid_restart_marker(marker: Path) -> bool:
+    if not marker.is_file():
+        return False
+    try:
+        return marker.read_text(encoding="utf-8").strip() == RESTART_MARKER_TOKEN
+    except OSError:
+        return False
 
 
 def health_ok(port: int, timeout: float = 0.7) -> bool:
@@ -171,7 +181,7 @@ def run_desktop(config_path: str | Path, *, port: int | None = None, backend: st
     def watch_restarts():
         nonlocal server_proc
         while not stop_requested.is_set():
-            if managed and marker.is_file() and server_proc is not None:
+            if managed and is_valid_restart_marker(marker) and server_proc is not None:
                 marker.unlink(missing_ok=True)
                 stop_server(server_proc)
                 server_proc = start_server(cfg_path, target_port, root)

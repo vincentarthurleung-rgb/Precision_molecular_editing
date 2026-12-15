@@ -144,23 +144,35 @@ class Service:
         return jid
 
     def control(self, jid, action):
-        if action not in ("pause", "resume", "cancel"):
+        if action not in ("pause", "resume", "continue", "cancel"):
             raise ValueError("无效操作")
         self.store.job(jid)
-        self.store.execute("UPDATE jobs SET control=?,updated_at=? WHERE id=?", ("" if action == "resume" else action, now(), jid))
-        if action == "resume":
-            self.store.execute("UPDATE papers SET status='queued' WHERE job_id=? AND selected=1 AND status IN ('blocked','waiting_model','failed','budget_stopped','unavailable','partial')", (jid,))
+        self.store.execute("UPDATE jobs SET control=?,updated_at=? WHERE id=?", ("" if action in ("resume", "continue") else action, now(), jid))
+        if action == "continue":
+            # Advance the next batch of never-attempted queued papers without re-queuing partial/failed papers.
             for p in self.store.papers(jid):
+                if p["selected"] and p["status"] == "queued" and p["data"].get("retry_requested"):
+                    p["data"].pop("retry_requested", None)
+                    self.store.update_paper(p["id"], p["data"], "queued")
+            self.store.update_job(jid, "queued")
+        elif action == "resume":
+            retryable = {"blocked", "waiting_model", "failed", "budget_stopped", "unavailable", "partial"}
+            for p in self.store.papers(jid):
+                if p["selected"] and p["status"] in retryable:
+                    p["data"]["retry_requested"] = True
+                    p["data"]["attempted_urls"] = []
+                    self.store.update_paper(p["id"], p["data"], "queued")
                 decision = p["data"].get("triage", {})
                 if decision.get("status") == "post_borderline" and p["data"].get("pre_triage"):
                     retry_download = decision["code"] in ("missing_paper", "missing_si")
                     retry_gate = decision["code"] in ("model_disabled", "invalid_model_result")
                     if retry_download or retry_gate:
+                        p["data"]["retry_requested"] = True
                         p["data"]["attempted_urls"] = []
                         self.store.decide(p, p["data"]["pre_triage"], selected=True,
                                           status="queued" if retry_download else "gate_pending",
                                           event="triage_recheck_requested")
-                if p["status"] == "queued":
+                elif p["status"] == "queued" and p["data"].get("attempted_urls"):
                     p["data"]["attempted_urls"] = []
                     self.store.update_paper(p["id"], p["data"], "queued")
             self.store.update_job(jid, "queued")
@@ -223,7 +235,15 @@ class Service:
                 return self.report(jid, agent)
             completed = 0
             deferred = False
-            for paper in self.store.papers(jid):
+            # Process never-attempted queued papers before retried papers so a partial/failed paper
+            # can never starve remaining queued papers when max_papers is small.
+            ordered_papers = [
+                p for _, p in sorted(
+                    enumerate(self.store.papers(jid)),
+                    key=lambda item: (1 if item[1]["data"].get("retry_requested") else 0, item[0]),
+                )
+            ]
+            for paper in ordered_papers:
                 if not paper["selected"]:
                     continue
                 if smart and paper["data"]["triage"]["status"] not in ("pre_auto_approved", "human_approved"):
@@ -233,9 +253,14 @@ class Service:
                         continue
                     paper["data"]["attempted_urls"] = []
                     self.store.event(jid, "cached_file_missing_or_changed", {"paper_id": paper["id"]})
+                elif paper["status"] in ("blocked", "failed", "waiting_model", "budget_stopped"):
+                    # Only explicitly re-queued papers (via resume) are retried; continue skips prior failures.
+                    continue
                 if completed >= cfg["max_papers"]:
                     deferred = True
                     break
+                if paper["data"].pop("retry_requested", None):
+                    self.store.update_paper(paper["id"], paper["data"], paper["status"])
                 self.checkpoint(jid)
                 try:
                     if not smart or paper["status"] not in ("complete", "gate_pending"):

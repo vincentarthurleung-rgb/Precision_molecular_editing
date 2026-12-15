@@ -195,13 +195,13 @@ def compile_state(state, root, mapper):
         row["record_hash"] = digest(record)
         rows.append(row)
         records.append(record)
-    for tier in ("cross-verified", "human-reviewed"):
-        invalidate(root/tier)
     atomic_write_jsonl(root/"structure_conflicts.jsonl", conflicts)
     atomic_write_jsonl(root/"chemir.jsonl", records)
     atomic_write_jsonl(root/"annotations.jsonl", rows)
     state["compiled_hashes"] = {name: layout.sha(root/name) for name in ("chemir.jsonl", "annotations.jsonl")}
     atomic_write_json(root/"state.json", state)
+    for tier in ("cross-verified", "human-reviewed"):
+        invalidate(root/tier)
     return {"records": len(rows), "conflicts": len(conflicts), "structures": dict(Counter(r["structure_status"] for r in rows)),
             "mapped": sum(r["mapping"]["status"] == "proposed" for r in rows)}
 
@@ -324,22 +324,28 @@ def resolve(root, conflict_id, action, smiles=None, note="", mapper=None):
                         continue
                     if action != "exclude" and layout.sha(root/"images"/(graph["image_sha256"]+".png")) != graph["image_sha256"]:
                         raise ValueError("裁剪图已变化，不能裁决")
-                    if action == "exclude":
-                        job["excluded"] = True
-                    else:
+                    new_check = None
+                    if action != "exclude":
                         raw = {"ocsr": check["ocsr"], "vision": check["vision"], "manual": smiles}.get(action)
                         result = cross_verify(raw, raw, formula=check["formula"], exact_mass=check["exact_mass"], hrms=check.get("hrms"),
                                               abbreviations=state["ml"].get("abbreviations"))
                         if result["status"] != "cross_verified_exact":
                             raise ValueError("无效 SMILES 或违反原文分子式、质量约束")
-                        graph["check"] = {**check, "status": "human_resolved", "smiles": result["smiles"],
-                                          "resolution_action": action, "resolution_input": raw}
-                        state["resolutions"][conflict_id] = graph["check"]
+                        new_check = {**check, "status": "human_resolved", "smiles": result["smiles"],
+                                     "resolution_action": action, "resolution_input": raw}
+                    # Persist validated tier filter / invalidation state BEFORE applying the resolution
+                    # or touching summary.json, so a write failure never drops filter conflict evidence
+                    # and never persists an uncompiled resolution.
+                    existing_tiers, tier_exports = _apply_tier_snapshot(root, state)
+                    atomic_write_json(root/"state.json", state)
+                    if action == "exclude":
+                        job["excluded"] = True
+                    else:
+                        graph["check"] = new_check
+                        state["resolutions"][conflict_id] = new_check
                     from ..downloads.store import now
                     state["audit"].append({"time": now(), "conflict_id": conflict_id, "reaction_id": job["reaction_id"],
                                            "action": action, "note": note, "before": check, "after": graph["check"]})
-                    # Snapshot & persist validated tier filters BEFORE compile_state() invalidates old summary.json files.
-                    existing_tiers, tier_exports = _apply_tier_snapshot(root, state)
                     result = compile_state(state, root, mapper or backend(state["ml"]))
                     for tier in existing_tiers:
                         tier_cfg = tier_exports.get(tier)

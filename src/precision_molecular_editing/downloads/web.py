@@ -223,10 +223,10 @@ def create_app(config_path):
     @app.post("/api/jobs/{jid}/{action}")
     def action(jid: str, action: str):
         with updater.task_admission_lock(PROJECT):
-            if action == "resume" and futures.get(jid) and not futures[jid].done():
+            if action in ("resume", "continue") and futures.get(jid) and not futures[jid].done():
                 raise ValueError("任务仍在结束当前请求，请稍后再继续")
             service.control(jid, action)
-            if action == "resume":
+            if action in ("resume", "continue"):
                 job_cfg = service.store.job(jid)["config"]
                 for key in public_settings(service.cfg):
                     job_cfg[key] = service.cfg[key]
@@ -434,8 +434,8 @@ def create_app(config_path):
     def system_restart():
         import signal
         import threading
-        from ..desktop import RESTART_MARKER
-        from ..updater import UpdateBlockedError, ensure_no_running_jobs
+        from ..desktop import RESTART_MARKER, RESTART_MARKER_TOKEN
+        from ..updater import UpdateBlockedError
         if gate.host is not None:
             raise HTTPException(403, "远程模式不允许通过网页重启后端")
         desktop_mode = os.environ.get("PME_DESKTOP_MODE") == "1"
@@ -445,19 +445,26 @@ def create_app(config_path):
             raise HTTPException(409, str(exc)) from exc
         if desktop_mode:
             marker = PROJECT / "work" / RESTART_MARKER
-            marker_created = False
+            tmp_marker = marker.with_name(f"{RESTART_MARKER}.{os.getpid()}.{threading.get_ident()}.tmp")
             try:
                 marker.parent.mkdir(parents=True, exist_ok=True)
-                marker.write_text("1", encoding="utf-8")
-                marker_created = True
+                with tmp_marker.open("w", encoding="utf-8") as fh:
+                    fh.write(RESTART_MARKER_TOKEN + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp_marker, marker)
                 threading.Timer(0.25, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
             except Exception:
-                if marker_created:
-                    try:
-                        marker.unlink(missing_ok=True)
-                    except Exception:
-                        pass
-                updater.clear_restarting(PROJECT)
+                try:
+                    tmp_marker.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                try:
+                    marker.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                if not marker.exists():
+                    updater.clear_restarting(PROJECT)
                 raise
             return {"restarting": True, "mode": "desktop_managed", "boot_id": boot_id}
         return {"restarting": False, "mode": "manual", "note": "请关闭并重新运行启动命令以加载新版本"}

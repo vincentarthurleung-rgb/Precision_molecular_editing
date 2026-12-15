@@ -530,7 +530,7 @@ function buildDiagnostics(d){
   items.push({cls:'bad',title:'任务异常中断',desc:d.error,btn:'<button data-action="resume">重试任务</button>'});
  }
  if(d.status==='batch_limit'){
-  items.push({cls:'warn',title:deferred.length?'已达本批下载上限，还有 '+deferred.length+' 篇已选论文排队等待继续':'已达本批下载上限，任务已暂缓',desc:'本批处理篇数已达上限，剩余已选论文尚未下载。点击右侧「继续下一批」继续下载，或前往设置页调高每批上限。',btn:'<button class="primary" data-action="resume">继续下一批</button> <button data-go="settings">调整批次上限</button>'});
+  items.push({cls:'warn',title:deferred.length?'已达本批下载上限，还有 '+deferred.length+' 篇已选论文排队等待继续':'已达本批下载上限，任务已暂缓',desc:'本批处理篇数已达上限，剩余已选论文尚未下载。点击「继续下一批」将优先处理未下载论文，点击「重试失败／未完成」可重跑此前失败或缺少 SI 的论文。',btn:'<button class="primary" data-action="continue">继续下一批</button> <button data-go="settings">调整批次上限</button>'});
  }
  if(d.status==='awaiting_selection'){
   items.push({cls:'warn',title:'请勾选要下载的候选论文',desc:'检索已完成，请在下方列表中勾选目标论文后点击「下载勾选的论文」。',btn:''});
@@ -587,7 +587,7 @@ async function showJob(id){
   <div class="job-back-bar">
    <button type="button" class="back-btn" id="back-to-jobs">← 返回任务列表</button>
    <div class="actions">
-    <button data-action="resume">继续／重试</button>
+    ${d.status==='batch_limit'?'<button class="primary" data-action="continue">继续下一批</button> <button data-action="resume">重试未完成</button>':'<button data-action="resume">继续／重试</button>'}
     <button data-action="pause">暂停</button>
     <button data-action="cancel">取消</button>
     <a class="plain" href="/api/manifests/${esc(id)}" target="_blank" rel="noopener">Manifest ↗</a>
