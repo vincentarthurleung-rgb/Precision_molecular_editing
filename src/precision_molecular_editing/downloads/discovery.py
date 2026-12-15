@@ -112,11 +112,24 @@ def enrich_oa_links(identifier, net, *, sources=None, email="open-access@precisi
                 return True
         return False
 
+    def _is_error_payload(obj) -> bool:
+        if not isinstance(obj, dict):
+            return True
+        if obj.get("error") or obj.get("errors"):
+            return True
+        if str(obj.get("status", "")).strip().lower() in ("error", "fail", "failed"):
+            return True
+        if obj.get("message") and not any(k in obj for k in ("doi", "DOI", "resultList", "externalIds", "openAccessPdf", "paperId")):
+            return True
+        return False
+
     if "openalex" in target_sources:
         try:
             raw, _, _ = net.get("https://api.openalex.org/works/https://doi.org/" + quote(identifier, safe="/"))
             work = json.loads(raw)
-            if isinstance(work, dict) and (doi(work.get("doi") or "") == identifier):
+            if _is_error_payload(work) or not work.get("doi") or doi(work.get("doi") or "") != identifier:
+                statuses["openalex"] = "failed"
+            else:
                 parsed = metadata("openalex", work)
                 added = sum(add_link(item["url"], item["binding"]) for item in parsed["metadata_links"])
                 urls.extend(parsed["urls"])
@@ -124,8 +137,6 @@ def enrich_oa_links(identifier, net, *, sources=None, email="open-access@precisi
                     if parsed.get(k) and not extra_meta.get(k):
                         extra_meta[k] = parsed[k]
                 statuses["openalex"] = "ok" if added else "no_oa"
-            else:
-                statuses["openalex"] = "no_oa"
         except AccessBlocked:
             statuses["openalex"] = "blocked"
         except Exception:
@@ -135,13 +146,13 @@ def enrich_oa_links(identifier, net, *, sources=None, email="open-access@precisi
         try:
             raw, _, _ = net.get(f"https://api.unpaywall.org/v2/{quote(identifier, safe='')}?email={quote(email, safe='@.')}")
             upw = json.loads(raw)
-            if isinstance(upw, dict) and (doi(upw.get("doi") or "") == identifier):
+            if _is_error_payload(upw) or not upw.get("doi") or doi(upw.get("doi") or "") != identifier:
+                statuses["unpaywall"] = "failed"
+            else:
                 parsed = metadata("unpaywall", upw)
                 added = sum(add_link(item["url"], item["binding"]) for item in parsed["metadata_links"])
                 urls.extend(parsed["urls"])
                 statuses["unpaywall"] = "ok" if added else "no_oa"
-            else:
-                statuses["unpaywall"] = "no_oa"
         except AccessBlocked:
             statuses["unpaywall"] = "blocked"
         except Exception:
@@ -153,14 +164,19 @@ def enrich_oa_links(identifier, net, *, sources=None, email="open-access@precisi
                 f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI:%22{quote(identifier, safe='')}%22&format=json&resultType=core&pageSize=1"
             )
             epmc = json.loads(raw)
-            results = (epmc.get("resultList") or {}).get("result") or []
-            if results and isinstance(results[0], dict) and doi(results[0].get("doi") or "") == identifier:
+            result_list = epmc.get("resultList") if isinstance(epmc, dict) else None
+            results = result_list.get("result") if isinstance(result_list, dict) else None
+            if _is_error_payload(epmc) or not isinstance(results, list):
+                statuses["europepmc"] = "failed"
+            elif not results:
+                statuses["europepmc"] = "no_oa"
+            elif not isinstance(results[0], dict) or doi(results[0].get("doi") or "") != identifier:
+                statuses["europepmc"] = "failed"
+            else:
                 parsed = metadata("europepmc", results[0])
                 added = sum(add_link(item["url"], item["binding"]) for item in parsed["metadata_links"])
                 urls.extend(parsed["urls"])
                 statuses["europepmc"] = "ok" if added else "no_oa"
-            else:
-                statuses["europepmc"] = "no_oa"
         except AccessBlocked:
             statuses["europepmc"] = "blocked"
         except Exception:
@@ -172,14 +188,16 @@ def enrich_oa_links(identifier, net, *, sources=None, email="open-access@precisi
                 f"https://api.semanticscholar.org/graph/v1/paper/DOI:{quote(identifier, safe='/')}?fields=openAccessPdf,url,externalIds"
             )
             s2 = json.loads(raw)
-            if isinstance(s2, dict) and (doi((s2.get("externalIds") or {}).get("DOI") or "") in (identifier, None)):
+            ext_doi = doi((s2.get("externalIds") or {}).get("DOI") or "") if isinstance(s2, dict) else None
+            has_expected = isinstance(s2, dict) and any(k in s2 for k in ("openAccessPdf", "externalIds", "paperId", "url"))
+            if _is_error_payload(s2) or not has_expected or (ext_doi is not None and ext_doi != identifier):
+                statuses["semanticscholar"] = "failed"
+            else:
                 oa_pdf = (s2.get("openAccessPdf") or {}).get("url")
                 added = int(add_link(oa_pdf, "semanticscholar_oa_link")) if oa_pdf else 0
                 if s2.get("url"):
                     urls.append(s2["url"])
                 statuses["semanticscholar"] = "ok" if added else "no_oa"
-            else:
-                statuses["semanticscholar"] = "no_oa"
         except AccessBlocked:
             statuses["semanticscholar"] = "blocked"
         except Exception:

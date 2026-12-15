@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64,json,math,os,hashlib
 from pathlib import Path
 from precision_molecular_editing._vendor.io import atomic_write_json
-from precision_molecular_editing._vendor.client_factory import build_json_client_from_config
+from precision_molecular_editing._vendor.client_factory import build_json_client_from_config, resolve_effective_endpoint
 from precision_molecular_editing._vendor.cache_key import compute_llm_cache_key
 from precision_molecular_editing._vendor.model_cache import SourceModelCache
 from .sources import digest
@@ -26,13 +26,17 @@ class IncrementalModel:
         model=self.cfg['model'].get('model') or os.getenv('MODEL_NAME') or 'deepseek-flash'
         provider=self.cfg['model'].get('provider') or os.getenv('L1_PROVIDER','deepseek')
         api_base=self.cfg['model'].get('api_base') or None
+        effective_endpoint=resolve_effective_endpoint(provider,api_base) if (provider=='custom' or api_base) else None
         # Provenance source-file hashes are in the receipt manifest. Semantic
         # identity uses ONLY exact selected text/image bytes + prompt/schema/model.
         # A changed PDF can reuse an unaffected page only after local selection
         # has independently regenerated identical text and image hashes.
         packet=node['request'];text=json.dumps({'task':packet,'schema':node['schema']},ensure_ascii=False,sort_keys=True)
         images=[{'label':x['label'],'sha256':hashlib.sha256(Path(x['path']).read_bytes()).hexdigest()} for x in node.get('images',[])]
-        deps={'text':text,'system':node['system'],'images':images,'dependencies':node.get('model_dependencies',{}),'schema_version':node['schema_version']}
+        model_deps=dict(node.get('model_dependencies',{}))
+        if effective_endpoint and not images:
+            model_deps['text_endpoint']=effective_endpoint
+        deps={'text':text,'system':node['system'],'images':images,'dependencies':model_deps,'schema_version':node['schema_version']}
         key=compute_llm_cache_key(self.cfg['paper_key'],digest(deps),node['prompt_version'],model,digest(node['schema']),chunk_id=node['id'],model_family=provider,extraction_policy_version=node['contract_version'])
         receipt=self.cache.load(key)
         provenance_key=digest({'paid_key':key,'source_provenance':node['source_provenance']})
@@ -58,6 +62,8 @@ class IncrementalModel:
                 content.extend([{'type':'text','text':image['label']},{'type':'image_url','image_url':{'url':'data:image/png;base64,'+base64.b64encode(Path(image['path']).read_bytes()).decode(),'detail':'high'}}])
             messages.append({'role':'user','content':content if images else text})
             attempt={'node':node['id'],'stage':node['stage'],'key':key,'status':'intent','reservation':upper,'source_provenance':node['source_provenance'],'usage':{}}
+            if effective_endpoint and not images:
+                attempt['endpoint']=effective_endpoint
             self.ledger['attempts'].append(attempt);atomic_write_json(self.ledger_path,self.ledger);self.cache.intent(key,self.cfg['paper_key'],node['id']);self.dispatched+=1
             try:
                 if client is None:client=build_json_client_from_config(provider,model,api_base=api_base,max_retries=0,read_timeout_seconds=180)

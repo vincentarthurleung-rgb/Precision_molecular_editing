@@ -225,7 +225,11 @@ function syncProviderUI(providerId,baseInputId,modelInputId,listId,autoFillModel
  const dl=$('#'+listId);
  if(dl)dl.innerHTML=(p.suggested_models||[]).map(m=>'<option value="'+esc(m)+'"></option>').join('');
  const base=$('#'+baseInputId);
- if(base)base.placeholder=p.id==='custom'?'必填：中转站或本地服务地址，如 https://relay.example/v1 或 http://127.0.0.1:11434/v1':'默认：'+(p.endpoint||'')+'（留空即使用默认）';
+ if(base){
+  if(autoFillModel||p.id!=='custom')base.value='';
+  base.disabled=p.id!=='custom';
+  base.placeholder=p.id==='custom'?'必填：中转站或本地服务地址，如 https://relay.example/v1 或 http://127.0.0.1:11434/v1':'官方默认：'+(p.endpoint||'')+'（内置厂商密钥仅绑定官方地址）';
+ }
  const modelEl=$('#'+modelInputId);
  if(autoFillModel&&modelEl){
   const cur=modelEl.value.trim();

@@ -2,6 +2,21 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.1] - 2026-12-15
+
+### 安全与纯度加固（Security & Fixed）
+- **模型凭据与官方端点强绑定**：内置厂商（DeepSeek / OpenAI / Google Gemini / 硅基流动）密钥严格绑定各自官方端点，拒绝将官方密钥发往自定义非官方地址；前端切换服务商时自动清空并锁定旧 API 地址，中转站统一走「自定义 OpenAI 兼容 / 中转站」及专用密钥。
+- **图书馆自动登录精确 HTTPS 来源校验**：将 `authserver.shzu.edu.cn` / `ds.carsi.edu.cn` / `lib.shzu.edu.cn` 从主机名后缀判断升级为精确 HTTPS origin 校验，填写账号、密码及提交前逐次复核来源，来源漂移立即中止并提示人工处理；`.env` 临时文件改为创建即 `0600` 权限并在异常时自动清理。
+- **EditPredict 默认类别硬过滤与缺失配置保护**：服务端及模板默认启用 `allowed_primary_classes = ["skeletal_editing"]`（仅当显式传入空列表 `[]` 时解除过滤）；自动重导出快照 `_snapshot_tier_exports` 逐档验证过滤条件，缺失或冲突时拒绝静默导出未过滤数据集。
+- **模型缓存与调用账本端点隔离**：下载 Agent、语义初筛与 V2 `IncrementalModel` 将规范化后的实际自定义端点纳入缓存键与调用账本，彻底消除同名模型切换不同端点时的缓存串用。
+- **全局在线更新/重启互斥锁**：`resume`、`select`、`triage/resolve`、`v2/review`、`v2/export`、`v2/conflicts/resolve` 均在写入前统一校验互斥锁并返回 HTTP `409`（保证数据库与文件零变更）；`restart` 接受后即置为待重启态，持续拦截后续写操作。
+- **下载可靠性与通用化学键型匹配**：
+  - 图书馆兜底发现的正文与 SI 子链接在 `AccessBlocked` 时自动复用已登录浏览器会话（不再依赖任务级 `manual_ready` 标记）；
+  - OA 引擎（OpenAlex / Unpaywall / EuropePMC / Semantic Scholar）返回错误 JSON、结构异常或 DOI 不符时准确标记为 `failed` 以便后续补查；
+  - `target_match()` 升级为通用化学键型归一化正则匹配（支持 `C-O`、`C-N`、`C-F`、`C-Cl`、`C-S`、`C-C` 等任意内周/外周编辑键型，防 `C-C` 误配 `C-Cl`），并新增同标题双语/多版本文献去重。
+
+---
+
 ## [0.3.0] - 2026-12-15
 
 ### 新增（Added）

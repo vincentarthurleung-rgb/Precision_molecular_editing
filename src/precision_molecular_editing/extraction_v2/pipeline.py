@@ -214,23 +214,51 @@ def load_state(root, papers):
 
 
 def _snapshot_tier_exports(root, state):
-    """Capture per-tier export settings BEFORE compile_state() invalidates summary.json."""
+    """Capture per-tier export settings BEFORE compile_state() invalidates summary.json.
+
+    Every tier must have a verifiable allowed_primary_classes filter (either an explicit
+    list in state.exports_by_tier or in the existing summary.json, and the two must not
+    conflict). If a tier's filter cannot be reliably recovered, omit it so auto-export
+    leaves that tier invalidated instead of silently exporting an unfiltered dataset.
+    """
     saved = dict(state.get("exports_by_tier") or {})
     result = {}
     for tier in ("cross-verified", "human-reviewed"):
-        if tier in saved and isinstance(saved[tier], dict):
-            result[tier] = dict(saved[tier])
-            continue
+        saved_entry = saved.get(tier) if isinstance(saved.get(tier), dict) else None
+        saved_filter = None
+        saved_has_filter = False
+        if saved_entry is not None and "allowed_primary_classes" in saved_entry and saved_entry["allowed_primary_classes"] is not None:
+            try:
+                norm = normalize_allowed_classes(saved_entry["allowed_primary_classes"])
+                saved_filter = [] if norm is None else list(norm)
+                saved_has_filter = True
+            except ValueError:
+                saved_has_filter = False
+
+        summary_filter = None
+        summary_has_filter = False
         summary_path = root/tier/"summary.json"
         if summary_path.is_file():
             try:
                 prev_summary = json.loads(summary_path.read_text(encoding="utf-8"))
-                if "allowed_primary_classes" in prev_summary:
-                    tier_cfg = dict(state.get("export") or {})
-                    tier_cfg["allowed_primary_classes"] = normalize_allowed_classes(prev_summary["allowed_primary_classes"])
-                    result[tier] = tier_cfg
+                if isinstance(prev_summary, dict) and "allowed_primary_classes" in prev_summary and prev_summary["allowed_primary_classes"] is not None:
+                    norm = normalize_allowed_classes(prev_summary["allowed_primary_classes"])
+                    summary_filter = [] if norm is None else list(norm)
+                    summary_has_filter = True
             except (OSError, ValueError):
-                pass
+                summary_has_filter = False
+
+        if saved_has_filter and summary_has_filter and saved_filter != summary_filter:
+            # Conflicting filter records: refuse to auto-export this tier.
+            continue
+        if saved_has_filter:
+            tier_cfg = dict(saved_entry)
+            tier_cfg["allowed_primary_classes"] = saved_filter
+            result[tier] = tier_cfg
+        elif summary_has_filter:
+            tier_cfg = dict(saved_entry) if saved_entry is not None else dict(state.get("export") or {})
+            tier_cfg["allowed_primary_classes"] = summary_filter
+            result[tier] = tier_cfg
     return result
 
 
@@ -274,9 +302,13 @@ def resolve(root, conflict_id, action, smiles=None, note="", mapper=None):
 
 
 def export_settings(cfg):
+    from ..export_editpredict import DEFAULT_ALLOWED_PRIMARY_CLASSES
     settings = {k: cfg[k] for k in ("parquet", "drug_edit_kg") if k in cfg}
-    if "allowed_primary_classes" in cfg:
-        settings["allowed_primary_classes"] = normalize_allowed_classes(cfg["allowed_primary_classes"])
+    if "allowed_primary_classes" in cfg and cfg["allowed_primary_classes"] is not None:
+        norm = normalize_allowed_classes(cfg["allowed_primary_classes"])
+        settings["allowed_primary_classes"] = [] if norm is None else list(norm)
+    else:
+        settings["allowed_primary_classes"] = list(DEFAULT_ALLOWED_PRIMARY_CLASSES)
     if cfg.get("reviewed_records"):
         settings["reviewed_records"] = str(Path(cfg["reviewed_records"]).resolve())
     return settings

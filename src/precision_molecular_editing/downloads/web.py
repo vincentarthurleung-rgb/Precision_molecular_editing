@@ -192,8 +192,10 @@ def create_app(config_path):
     @app.post("/api/jobs/{jid}/select")
     async def select(jid: str, request: Request):
         ids = (await request.json()).get("paper_ids", [])
-        service.select(jid, ids)
-        dispatch(jid)
+        with updater._LIFECYCLE_LOCK:
+            updater.assert_no_update_running(PROJECT)
+            service.select(jid, ids)
+            dispatch(jid)
         return {"selected": len(ids)}
 
     @app.get("/api/triage/borderline")
@@ -206,7 +208,11 @@ def create_app(config_path):
         data = await request.json()
         if not isinstance(data, dict) or set(data) - {"action", "note"}:
             raise ValueError("裁决请求无效")
-        return await run_in_threadpool(service.adjudicate, pid, data.get("action"), data.get("note", ""))
+        def _run_adjudicate():
+            with updater._LIFECYCLE_LOCK:
+                updater.assert_no_update_running(PROJECT)
+                return service.adjudicate(pid, data.get("action"), data.get("note", ""))
+        return await run_in_threadpool(_run_adjudicate)
 
     @app.get("/api/jobs/{jid}/eligible-manifest")
     def eligible(jid: str):
@@ -214,16 +220,18 @@ def create_app(config_path):
 
     @app.post("/api/jobs/{jid}/{action}")
     def action(jid: str, action: str):
-        if action == "resume" and futures.get(jid) and not futures[jid].done():
-            raise ValueError("任务仍在结束当前请求，请稍后再继续")
-        service.control(jid, action)
-        if action == "resume":
-            job_cfg = service.store.job(jid)["config"]
-            for key in public_settings(service.cfg):
-                job_cfg[key] = service.cfg[key]
-            service.store.execute("UPDATE jobs SET config=? WHERE id=?", (json.dumps(job_cfg), jid))
-            service.store.event(jid, "resume_settings", {k: job_cfg[k] for k in ("max_calls", "max_total_tokens", "agent_enabled")})
-            dispatch(jid)
+        with updater._LIFECYCLE_LOCK:
+            updater.assert_no_update_running(PROJECT)
+            if action == "resume" and futures.get(jid) and not futures[jid].done():
+                raise ValueError("任务仍在结束当前请求，请稍后再继续")
+            service.control(jid, action)
+            if action == "resume":
+                job_cfg = service.store.job(jid)["config"]
+                for key in public_settings(service.cfg):
+                    job_cfg[key] = service.cfg[key]
+                service.store.execute("UPDATE jobs SET config=? WHERE id=?", (json.dumps(job_cfg), jid))
+                service.store.event(jid, "resume_settings", {k: job_cfg[k] for k in ("max_calls", "max_total_tokens", "agent_enabled")})
+                dispatch(jid)
         return {"action": action}
 
     @app.post("/api/manual/{jid}")
@@ -332,11 +340,15 @@ def create_app(config_path):
 
     @app.post("/api/v2/jobs/{jid}/records/{rid}/review")
     def review(jid: str, rid: str, body: dict):
-        return workbench.review_record(jid, rid, body)
+        with updater._LIFECYCLE_LOCK:
+            updater.assert_no_update_running(PROJECT)
+            return workbench.review_record(jid, rid, body)
 
     @app.post("/api/v2/jobs/{jid}/export")
     def dataset(jid: str, body: dict):
-        return workbench.export(jid, body)
+        with updater._LIFECYCLE_LOCK:
+            updater.assert_no_update_running(PROJECT)
+            return workbench.export(jid, body)
 
     @app.get("/api/v2/jobs/{jid}/download/{tier}/{artifact}")
     def artifact_download(jid: str, tier: str, artifact: str):
@@ -392,7 +404,11 @@ def create_app(config_path):
         if action == "manual" and (not isinstance(smiles, str) or not 0 < len(smiles) <= 2000):
             raise ValueError("请输入修正后的 SMILES")
         try:
-            return resolve(conflict_root(jid), cid, action, smiles, note)
+            with updater._LIFECYCLE_LOCK:
+                updater.assert_no_update_running(PROJECT)
+                return resolve(conflict_root(jid), cid, action, smiles, note)
+        except updater.UpdateBlockedError:
+            raise
         except (ImportError, RuntimeError, OSError, httpx.HTTPError) as exc:
             raise HTTPException(409, "请检查 V2 的文件、映射环境和导出配置") from exc
 
@@ -426,14 +442,15 @@ def create_app(config_path):
             with updater._LIFECYCLE_LOCK:
                 updater.assert_no_update_running(PROJECT)
                 ensure_no_running_jobs(service, workbench)
+                if os.environ.get("PME_DESKTOP_MODE") == "1":
+                    updater.mark_restarting(PROJECT)
+                    marker = PROJECT / "work" / RESTART_MARKER
+                    marker.parent.mkdir(parents=True, exist_ok=True)
+                    marker.write_text("1", encoding="utf-8")
+                    threading.Timer(0.25, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
+                    return {"restarting": True, "mode": "desktop_managed", "boot_id": boot_id}
         except UpdateBlockedError as exc:
             raise HTTPException(409, str(exc)) from exc
-        if os.environ.get("PME_DESKTOP_MODE") == "1":
-            marker = PROJECT / "work" / RESTART_MARKER
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.write_text("1", encoding="utf-8")
-            threading.Timer(0.25, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
-            return {"restarting": True, "mode": "desktop_managed", "boot_id": boot_id}
         return {"restarting": False, "mode": "manual", "note": "请关闭并重新运行启动命令以加载新版本"}
 
     return app

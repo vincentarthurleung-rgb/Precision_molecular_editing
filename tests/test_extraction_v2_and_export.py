@@ -142,6 +142,9 @@ def test_export(tmp_path, monkeypatch, literal, positive):
     assert row["is_positive"] is positive and row["yield_literal"] == literal
     assert row["conditions"] == "Stirred overnight."
     assert admission(dict(row, category="precursor_preparation"), "cross-verified") == "non_core"
+    # Default export blocks non-skeletal oxidation reactions (CCO>>CC=O).
+    assert pipeline.run(cfg, "v2-export-dataset")["samples"] == 0
+    cfg["allowed_primary_classes"] = []
     assert pipeline.run(cfg, "v2-export-dataset")["samples"] == int(positive is not None)
     assert pipeline.run(cfg, "v2-export-dataset", "human-reviewed")["samples"] == 0
     if positive is None:
@@ -166,6 +169,7 @@ def test_conflict_panel(tmp_path, monkeypatch):
     app = web.create_app(tmp_path/"cfg")
     jid = app.state.service.create(inputs=["10.1234/example"])
     cfg, root, fact = fixture(tmp_path/"jobs"/jid, monkeypatch)
+    cfg["allowed_primary_classes"] = []
     engine = Engine(True)
     monkeypatch.setattr(pipeline, "backend", lambda c: engine)
     assert pipeline.run(cfg, "v2-run", model=Model(fact))["conflicts"] == 1

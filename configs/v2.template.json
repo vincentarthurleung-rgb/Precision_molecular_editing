@@ -16,6 +16,6 @@
   "ml_port": 8766,
   "parquet": false,
   "drug_edit_kg": false,
-  "allowed_primary_classes": [],
+  "allowed_primary_classes": ["skeletal_editing"],
   "reviewed_records": null
 }

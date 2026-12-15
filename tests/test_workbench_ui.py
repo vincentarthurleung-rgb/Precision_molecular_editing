@@ -123,7 +123,7 @@ def test_review_download_and_exclusion(bench):
     assert "#d9483b" in svg["substrate_svg"].lower()
     review = base+"/review"
     assert client.post(review, json={"decision": "approve", "annotation_sha256": "old"}).status_code == 400
-    strict = {"tier": "human-reviewed", "drug_edit_kg": True}
+    strict = {"tier": "human-reviewed", "drug_edit_kg": True, "allowed_primary_classes": []}
     assert client.post(url+"/export", json=strict).json()["samples"] == 0
     before = (root/"chemir.jsonl").read_bytes()
     for _ in range(2):
@@ -132,13 +132,15 @@ def test_review_download_and_exclusion(bench):
     approved = json.loads((root/"reviewed_records.jsonl").read_text())
     assert approved["extensions"]["editpredict"]["reviewed_annotation_sha256"] == item["annotation_sha256"]
     assert client.get(records+"?filter=reviewed").json()["total"] == 1
+    # Omitting allowed_primary_classes defaults to skeletal_editing only, blocking oxidation (CCO>>CC=O).
+    assert client.post(url+"/export", json={"tier": "human-reviewed"}).json()["samples"] == 0
     result = client.post(url+"/export", json=strict).json()
     assert result["samples"] == result["positive"] == 1 and result["splits"]["train"] == 1
     download = url+"/download/human-reviewed/"
     assert client.get(download+"dataset_jsonl").json()["authority_tier"] == "human_reviewed"
     with ZipFile(BytesIO(client.get(download+"kg_zip").content)) as z:
         assert sorted(z.namelist()) == ["edges.csv", "nodes.csv"]
-    assert client.post(url+"/export", json={}).json()["samples"] == 1
+    assert client.post(url+"/export", json={"allowed_primary_classes": []}).json()["samples"] == 1
     fast = client.get(url+"/download/cross-verified/dataset_jsonl").json()
     assert not fast["human_verified"] and fast["authority_tier"] == "cross_verified_no_human_review"
     for suffix in ("../state.json", "%2e%2e%2fstate.json", "config", "summary.json", "dataset_parquet"):
@@ -148,7 +150,8 @@ def test_review_download_and_exclusion(bench):
     for opt in (strict, {}):
         assert client.post(url+"/export", json=opt).json()["excluded_reasons"] == {"human_excluded": 1}
     assert client.post(review, json={"decision": "reset"}).status_code == 200
-    assert client.post(url+"/export", json={}).json()["samples"] == 1
+    assert client.post(url+"/export", json={}).json()["samples"] == 0
+    assert client.post(url+"/export", json={"allowed_primary_classes": []}).json()["samples"] == 1
     assert client.post(url+"/export", json=strict).json()["samples"] == 0
 
 

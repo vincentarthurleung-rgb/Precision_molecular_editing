@@ -41,13 +41,28 @@ class UpdateBlockedError(RuntimeError):
 
 _LIFECYCLE_LOCK = threading.RLock()
 _ACTIVE_UPDATE_ROOTS: set[str] = set()
+_RESTARTING_ROOTS: set[str] = set()
+
+
+def mark_restarting(root: Path | None = None) -> None:
+    resolved = str(Path(root or PROJECT).resolve())
+    with _LIFECYCLE_LOCK:
+        _RESTARTING_ROOTS.add(resolved)
+
+
+def clear_restarting(root: Path | None = None) -> None:
+    resolved = str(Path(root or PROJECT).resolve())
+    with _LIFECYCLE_LOCK:
+        _RESTARTING_ROOTS.discard(resolved)
 
 
 def assert_no_update_running(root: Path | None = None) -> None:
     resolved = str(Path(root or PROJECT).resolve())
     with _LIFECYCLE_LOCK:
         if resolved in _ACTIVE_UPDATE_ROOTS:
-            raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再启动新任务")
+            raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再操作")
+        if resolved in _RESTARTING_ROOTS:
+            raise UpdateBlockedError("系统正在重启以应用更新，请等待重启完成后再操作")
     lock_path = Path(resolved) / "work/update.lock"
     if not lock_path.exists():
         return
@@ -56,7 +71,7 @@ def assert_no_update_running(root: Path | None = None) -> None:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(handle, fcntl.LOCK_UN)
         except BlockingIOError as exc:
-            raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再启动新任务") from exc
+            raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再操作") from exc
 
 
 @contextmanager
@@ -73,6 +88,8 @@ def _update_lock(root: Path, *, service=None, workbench=None):
             with _LIFECYCLE_LOCK:
                 if resolved in _ACTIVE_UPDATE_ROOTS:
                     raise UpdateBlockedError("已有更新任务正在执行，请稍后再试")
+                if resolved in _RESTARTING_ROOTS:
+                    raise UpdateBlockedError("系统正在重启，请等待重启完成后再操作")
                 ensure_no_running_jobs(service, workbench)
                 _ACTIVE_UPDATE_ROOTS.add(resolved)
             try:

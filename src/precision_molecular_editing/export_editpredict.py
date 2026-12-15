@@ -45,11 +45,12 @@ VALID_PRIMARY_CLASSES = (
     "skeletal_editing", "halogenation", "oxidation",
     "amination_nitration", "ch_activation", "macrocyclization",
 )
+DEFAULT_ALLOWED_PRIMARY_CLASSES = ("skeletal_editing",)
 
 
-def normalize_allowed_classes(raw):
+def normalize_allowed_classes(raw, *, default_if_none=False):
     if raw is None:
-        return None
+        return list(DEFAULT_ALLOWED_PRIMARY_CLASSES) if default_if_none else None
     if not isinstance(raw, (list, tuple)):
         raise ValueError("allowed_primary_classes 必须为类别数组")
     items = []
@@ -116,7 +117,10 @@ def export(root, cfg, papers, tier="cross-verified"):
     if tier == "human-reviewed":
         review_path = cfg.get("reviewed_records") or root/"reviewed_records.jsonl"
         reviewed = {r["reaction_id"]: r for r in iter_jsonl(Path(review_path))}
-    allowed_classes = normalize_allowed_classes(cfg.get("allowed_primary_classes"))
+    if "allowed_primary_classes" not in cfg or cfg.get("allowed_primary_classes") is None:
+        allowed_classes = list(DEFAULT_ALLOWED_PRIMARY_CLASSES)
+    else:
+        allowed_classes = normalize_allowed_classes(cfg.get("allowed_primary_classes"))
     eligible = {p["id"]: p for p in papers}
     accepted, exclusions = [], []
     for row in iter_jsonl(root/"annotations.jsonl"):
@@ -159,7 +163,7 @@ def export(root, cfg, papers, tier="cross-verified"):
     if cfg.get("drug_edit_kg"):
         write_kg(folder/"drug_edit_kg_export", accepted)
     summary = {"tier": tier, "samples": len(accepted), "excluded": len(exclusions), "output": str(folder),
-               "allowed_primary_classes": allowed_classes,
+               "allowed_primary_classes": [] if allowed_classes is None else list(allowed_classes),
                "splits": {name: sum(r["split"] == name for r in accepted) for name in ("train", "val", "test")}}
     summary.update(positive=sum(r["is_positive"] for r in accepted),
                    negative=sum(not r["is_positive"] for r in accepted),

@@ -12,6 +12,19 @@ from .net import AccessBlocked, Page, challenge, public_url
 ENV_USERNAME = "SHZU_LIBRARY_USERNAME"
 ENV_PASSWORD = "SHZU_LIBRARY_PASSWORD"
 
+TRUSTED_LIBRARY_ORIGINS = frozenset({"https://lib.shzu.edu.cn"})
+TRUSTED_CARSI_ORIGINS = frozenset({"https://ds.carsi.edu.cn"})
+TRUSTED_SSO_ORIGINS = frozenset({"https://authserver.shzu.edu.cn"})
+
+
+def _exact_https_origin(url: str | None) -> str:
+    parsed = urlsplit((url or "").strip())
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        return ""
+    if parsed.port not in (None, 443):
+        return ""
+    return f"https://{parsed.hostname.lower()}"
+
 _INSTITUTIONAL_LINK_RE = re.compile(
     r"(institutional\s*(access|login|sign\s*in)|access\s*through\s*your\s*institution|"
     r"shibboleth|carsi|athens|sign\s*in\s*via\s*(institution|organization)|"
@@ -90,10 +103,19 @@ def save_library_credentials(env_path: Path, username: str, password: str) -> di
 
     env_file.parent.mkdir(parents=True, exist_ok=True)
     tmp = env_file.with_suffix(".env.tmp")
-    tmp.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    tmp.replace(env_file)
-    os.chmod(env_file, 0o600)
+    payload = ("\n".join(new_lines) + "\n").encode("utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        tmp.replace(env_file)
+        os.chmod(env_file, 0o600)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
     if final_user:
         os.environ[ENV_USERNAME] = final_user
@@ -126,13 +148,20 @@ def _slider_captcha_active(page) -> bool:
     return False
 
 
+def _require_trusted_sso_origin(page) -> str:
+    current = getattr(page, "url", "") or ""
+    if _exact_https_origin(current) not in TRUSTED_SSO_ORIGINS:
+        raise AccessBlocked("login_required", current)
+    return current
+
+
 def authenticate_shzu_carsi(page, cfg, event=lambda *a: None) -> bool:
-    """Drive SHZU CARSI Discovery + authserver.shzu.edu.cn SSO without bypassing captchas."""
+    """Drive SHZU CARSI Discovery + authserver.shzu.edu.cn SSO with strict HTTPS origin pinning."""
     url = getattr(page, "url", "") or ""
-    host = (urlsplit(url).hostname or "").lower()
+    origin = _exact_https_origin(url)
 
     # Step 1: Library portal -> click 校外访问
-    if host.endswith("lib.shzu.edu.cn"):
+    if origin in TRUSTED_LIBRARY_ORIGINS:
         event("library_portal_open", {"url": url})
         try:
             trigger = page.locator("text=校外访问").first
@@ -140,12 +169,12 @@ def authenticate_shzu_carsi(page, cfg, event=lambda *a: None) -> bool:
                 trigger.click()
                 page.wait_for_timeout(1500)
                 url = page.url
-                host = (urlsplit(url).hostname or "").lower()
+                origin = _exact_https_origin(url)
         except Exception as exc:
             event("library_portal_click_failed", {"url": url, "reason": str(exc)[:200]})
 
     # Step 2: CARSI Discovery Service -> select Shihezi University
-    if host.endswith("ds.carsi.edu.cn"):
+    if origin in TRUSTED_CARSI_ORIGINS:
         institution = cfg.get("library_institution") or "Shihezi University"
         event("library_carsi_discovery", {"url": url, "institution": institution})
         try:
@@ -162,12 +191,12 @@ def authenticate_shzu_carsi(page, cfg, event=lambda *a: None) -> bool:
                 submit.click()
                 page.wait_for_timeout(1500)
                 url = page.url
-                host = (urlsplit(url).hostname or "").lower()
+                origin = _exact_https_origin(url)
         except Exception as exc:
             event("library_carsi_select_failed", {"url": url, "reason": str(exc)[:200]})
 
-    # Step 3: SHZU Unified Identity Authentication (authserver.shzu.edu.cn)
-    if host.endswith("authserver.shzu.edu.cn"):
+    # Step 3: SHZU Unified Identity Authentication (exact https://authserver.shzu.edu.cn only)
+    if origin in TRUSTED_SSO_ORIGINS:
         if _slider_captcha_active(page):
             raise AccessBlocked("captcha", url)
         user = (os.getenv(ENV_USERNAME) or "").strip()
@@ -175,7 +204,9 @@ def authenticate_shzu_carsi(page, cfg, event=lambda *a: None) -> bool:
         if not user or not pwd:
             raise AccessBlocked("login_required", url)
         event("library_sso_login", {"url": url})
+        _require_trusted_sso_origin(page)
         page.locator("#username").fill(user)
+        _require_trusted_sso_origin(page)
         page.locator("#password").fill(pwd)
         try:
             remember = page.locator("#rememberMe")
@@ -183,10 +214,11 @@ def authenticate_shzu_carsi(page, cfg, event=lambda *a: None) -> bool:
                 remember.check()
         except Exception:
             pass
-        # Check again after username blur (onfocusout="checkUserCaptcha()") may have revealed slider.
+        # Re-verify exact trusted origin and captcha state immediately before submitting credentials.
         page.wait_for_timeout(400)
+        _require_trusted_sso_origin(page)
         if _slider_captcha_active(page):
-            raise AccessBlocked("captcha", url)
+            raise AccessBlocked("captcha", page.url)
         page.locator("#login_submit").click()
         try:
             page.wait_for_load_state("domcontentloaded", timeout=15000)
@@ -195,8 +227,7 @@ def authenticate_shzu_carsi(page, cfg, event=lambda *a: None) -> bool:
         page.wait_for_timeout(800)
         if _slider_captcha_active(page):
             raise AccessBlocked("captcha", page.url)
-        final_host = (urlsplit(page.url).hostname or "").lower()
-        if final_host.endswith("authserver.shzu.edu.cn"):
+        if _exact_https_origin(page.url) in TRUSTED_SSO_ORIGINS:
             raise AccessBlocked("login_required", page.url)
         return True
     return False

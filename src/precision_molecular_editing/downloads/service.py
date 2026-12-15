@@ -295,21 +295,30 @@ class Service:
             return
         known = screening.collected(self.store, jid)
         known.update(p["data"]["doi"] for p in self.store.papers(jid) if not needs_screening(p) and p["data"].get("doi"))
+        known_titles = {
+            fp for p in self.store.papers(jid) if not needs_screening(p)
+            for fp in (screening.title_fingerprint(p["data"].get("title")),) if fp
+        }
+        # Prefer English international editions (e.g. anie.*) over German mirror editions (ange.*) when deduplicating by title.
+        pending.sort(key=lambda p: 1 if "10.1002/ange." in (p["data"].get("doi") or "").lower() else 0)
         reference, state = screening.reference_dois(profile)
         event("reference_db_dedup", {"reference_db_dedup": state})
         survivors = []
         for paper in pending:
             self.checkpoint(jid)
             data = paper["data"]
-            result = screening.hard_filter(data, known, reference, profile["exclude_types"])
+            result = screening.hard_filter(data, known, reference, profile["exclude_types"], known_titles)
             if not result and (cfg["mode"] == "papers" or (not data.get("abstract") and data.get("doi"))):
                 try:
                     data = paper["data"] = self.resolve(data, net, screening_enabled=True)
                 except Exception as exc:
                     event("metadata_unavailable", {"paper_id": paper["id"], "error_type": type(exc).__name__})
-                result = screening.hard_filter(data, known, reference, profile["exclude_types"])
+                result = screening.hard_filter(data, known, reference, profile["exclude_types"], known_titles)
             if data.get("doi"):
                 known.add(data["doi"])
+            tfp = screening.title_fingerprint(data.get("title"))
+            if tfp:
+                known_titles.add(tfp)
             data["reference_db_dedup"] = state
             if result:
                 self.store.decide(paper, result, selected=False, status=result["status"])
@@ -558,7 +567,7 @@ class Service:
                 for item in docs:
                     if item.get("role") == "paper" and self._has(pid, "paper"):
                         continue
-                    self._try(jid, pid, data, item, net, browser, blocked)
+                    self._try(jid, pid, data, item, net, browser, blocked, use_browser_session=True)
             except AccessBlocked as exc:
                 blocked.append({"source": "library", "url": exc.url, "reason": exc.reason})
             except Exception as exc:
@@ -575,11 +584,11 @@ class Service:
     def _any(self, pid, role):
         return any(a["role"] == role for a in self.store.assets(pid))
 
-    def _get(self, url, net, browser):
+    def _get(self, url, net, browser, *, use_browser_session=False):
         try:
             return net.get(url)
         except AccessBlocked:
-            if (browser.root / "manual_ready").exists():
+            if use_browser_session or (browser.root / "manual_ready").exists():
                 return browser.fetch(url)
             raise
 
@@ -634,10 +643,11 @@ class Service:
             except Exception:
                 continue
 
-    def _try(self, jid, pid, paper, item, net, browser, blocked):
+    def _try(self, jid, pid, paper, item, net, browser, blocked, *, use_browser_session=False):
         self.checkpoint(jid)
+        use_session = use_browser_session or item.get("binding") == "library_carsi"
         try:
-            data, final, headers = self._get(item["url"], net, browser)
+            data, final, headers = self._get(item["url"], net, browser, use_browser_session=use_session)
             # Attachment links can themselves lead to a supplement landing page.
             if not data[:1024].lstrip().startswith(b"%PDF-") and not zipfile.is_zipfile(io.BytesIO(data)):
                 page = Page(data.decode("utf-8", errors="replace"), final)
@@ -650,7 +660,7 @@ class Service:
                          (l["text"] == "embedded document" and not page.meta.get("citation_doi"))]
                 for child in links[:5]:
                     self.checkpoint(jid)
-                    child_data, child_url, child_headers = self._get(child["url"], net, browser)
+                    child_data, child_url, child_headers = self._get(child["url"], net, browser, use_browser_session=use_session)
                     self._save(jid, pid, paper, item["role"], child_data, child_url, child_headers,
                                discovery=item.get("discovery_url", item["url"]), binding=item["binding"], parent_verified=item.get("parent_verified", False), label=child.get("text"))
                 if not links:

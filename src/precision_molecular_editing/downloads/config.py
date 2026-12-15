@@ -6,7 +6,7 @@ from copy import deepcopy
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .._vendor.client_factory import PROVIDER_PRESETS, validate_api_base
+from .._vendor.client_factory import PROVIDER_PRESETS, resolve_effective_endpoint, validate_api_base
 
 PROJECT = Path(os.environ.get("PME_PROJECT_ROOT", Path(__file__).resolve().parents[3])).resolve()
 DEFAULTS = {
@@ -80,6 +80,10 @@ def validate(data):
     if not isinstance(cfg["api_base"], str):
         raise ValueError("API 地址必须为文本")
     cfg["api_base"] = validate_api_base(cfg["api_base"]) or ""
+    if cfg["provider"] != "custom" and cfg["api_base"]:
+        # Raises ValueError if a non-official api_base is paired with a built-in provider key.
+        resolve_effective_endpoint(cfg["provider"], cfg["api_base"])
+        cfg["api_base"] = ""
     if not isinstance(cfg["model"], str) or not cfg["model"].strip() or len(cfg["model"]) > 200:
         raise ValueError("模型名称不能为空，且不能超过200字符")
     for k, hi in {"max_papers": 100, "max_results": 100, "max_calls": 1000,

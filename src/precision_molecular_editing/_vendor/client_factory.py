@@ -149,6 +149,23 @@ def _resolve_provider_api_key(selected: str) -> str | None:
     return os.getenv(preset["env_key"])
 
 
+def resolve_effective_endpoint(provider: str | None = None, api_base: str | None = None) -> str:
+    """Resolve the exact chat completions endpoint and enforce official-key origin binding."""
+    selected = _select_json_provider(provider)
+    preset = PROVIDER_PRESETS.get(selected)
+    if not preset:
+        return ""
+    if selected != "custom":
+        if api_base and str(api_base).strip():
+            norm = normalize_chat_endpoint(str(api_base))
+            if norm != preset["endpoint"]:
+                raise ValueError("内置服务商密钥仅绑定官方地址；如需中转站请切换为「自定义 OpenAI 兼容 / 中转站」")
+        return preset["endpoint"]
+    if not api_base or not str(api_base).strip():
+        return ""
+    return normalize_chat_endpoint(str(api_base))
+
+
 def provider_key_status(provider: str | None = None, api_base: str | None = None) -> dict[str, Any]:
     selected = _select_json_provider(provider)
     preset = PROVIDER_PRESETS.get(selected)
@@ -161,13 +178,10 @@ def provider_key_status(provider: str | None = None, api_base: str | None = None
             "local_no_key_ok": False,
             "endpoint": "",
         }
-    cleaned_base = None
-    if api_base:
-        try:
-            cleaned_base = normalize_chat_endpoint(api_base)
-        except ValueError:
-            cleaned_base = None
-    endpoint = cleaned_base or preset["endpoint"]
+    try:
+        endpoint = resolve_effective_endpoint(selected, api_base)
+    except ValueError:
+        endpoint = ""
     is_local = bool(endpoint and urlsplit(endpoint).hostname in ("127.0.0.1", "localhost"))
     has_key = bool(_resolve_provider_api_key(selected))
     endpoint_ready = bool(endpoint)
@@ -355,15 +369,14 @@ def build_json_client_from_config(provider: str | None = None, model_name: str |
                                                read_timeout_seconds=read_timeout_seconds,
                                                max_retries=max_retries)
     api_key = _resolve_provider_api_key(selected)
-    cleaned_base = validate_api_base(api_base) if api_base else None
-    if selected == "deepseek" and not cleaned_base:
+    endpoint = resolve_effective_endpoint(selected, api_base)
+    if not endpoint:
+        return None
+    if selected == "deepseek":
         if not api_key:
             return None
         from precision_molecular_editing._vendor.deepseek_client import DeepSeekClient
         return ConfiguredJSONClient(DeepSeekClient(api_key, **timeout_config), configured_model)
-    endpoint = normalize_chat_endpoint(cleaned_base) if cleaned_base else preset["endpoint"]
-    if not endpoint:
-        return None
     is_local = urlsplit(endpoint).hostname in ("127.0.0.1", "localhost")
     if not api_key and not is_local:
         return None

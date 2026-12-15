@@ -20,6 +20,7 @@ from .._vendor.client_factory import (
     PROVIDER_PRESETS,
     list_provider_presets,
     provider_key_status,
+    resolve_effective_endpoint,
     validate_api_base,
 )
 from .._vendor.io import atomic_write_json, atomic_write_jsonl, iter_jsonl
@@ -63,6 +64,9 @@ def validate(settings, project):
         raise ValueError("V2 文本模型服务商无效")
     model["provider"] = provider.strip().casefold()
     model["api_base"] = validate_api_base(model.get("api_base"))
+    if model["provider"] != "custom" and model["api_base"]:
+        resolve_effective_endpoint(model["provider"], model["api_base"])
+        model["api_base"] = None
     for value in (model["model"], model["vision_model"], model["vision_endpoint"],
                   settings["ml_service_url"], settings["molscribe_checkpoint"]):
         if value is not None and (not isinstance(value, str) or not value.strip() or len(value) > 1024
@@ -449,7 +453,7 @@ class V2WorkbenchService:
             return entry
 
     def export(self, jid, data):
-        from ..export_editpredict import normalize_allowed_classes
+        from ..export_editpredict import DEFAULT_ALLOWED_PRIMARY_CLASSES, normalize_allowed_classes
         tier = data.get("tier", "cross-verified")
         if tier not in TIERS or data.keys() - {"tier", "drug_edit_kg", "parquet", "allowed_primary_classes"}:
             raise ValueError("导出选项无效")
@@ -460,8 +464,11 @@ class V2WorkbenchService:
                 if type(data[k]) is not bool:
                     raise ValueError("导出选项应为布尔值")
                 cfg[k] = data[k]
-        if "allowed_primary_classes" in data:
-            cfg["allowed_primary_classes"] = normalize_allowed_classes(data["allowed_primary_classes"])
+        if "allowed_primary_classes" in data and data["allowed_primary_classes"] is not None:
+            norm = normalize_allowed_classes(data["allowed_primary_classes"])
+            cfg["allowed_primary_classes"] = [] if norm is None else list(norm)
+        elif "allowed_primary_classes" not in cfg or cfg.get("allowed_primary_classes") is None:
+            cfg["allowed_primary_classes"] = list(DEFAULT_ALLOWED_PRIMARY_CLASSES)
         if cfg["parquet"] and not find_spec("pyarrow"):
             raise ValueError("当前环境尚未安装 pyarrow，请关闭 Parquet 或安装可选依赖")
         if not (root/"state.json").exists():
