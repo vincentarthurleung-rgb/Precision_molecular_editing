@@ -38,9 +38,18 @@
 </div>
 <div id="batch-bar" class="toolbar" hidden><label for="batch">下载任务</label><select id="batch"></select><button id="batch-refresh">刷新</button></div>
 <div id="no-batch" class="card empty" hidden><h2>还没有通过门禁的任务</h2><p>在主题检索中启用精准筛选，完成全文复核后即可选择任务。</p><button data-go="new" class="primary">前往检索</button></div>
-<section id="view-new" class="view active"><div class="grid"><div class="card"><h2>添加下载任务</h2><div class="tabs"><button id="papers-tab" class="active">论文清单</button><button id="topic-tab">主题检索</button></div><div id="papers-input"><label for="papers">DOI、论文标题或链接</label><textarea id="papers" placeholder="每行一篇论文，例如：&#10;10.1038/s41467-021-24174-w&#10;或粘贴论文标题、出版社链接"></textarea><div class="hint">支持混合输入。重复 DOI 自动合并；每批默认最多下载 5 篇。</div></div><div id="topic-input" hidden><label for="topic">研究主题或关键词</label><textarea id="topic" placeholder="例如：skeletal editing nitrogen insertion&#10;可描述研究方向，也可直接输入英文检索式。"></textarea><div class="hint">默认手动选择候选。启用精准筛选后，符合规则的论文可自动下载。</div>
-<details class="rules"><summary>精准筛选与防杂质规则</summary>
-<label><input id="smart" type="checkbox">启用多源检索和两级复核</label>
+<section id="view-new" class="view active"><div class="grid"><div class="card"><h2>添加下载任务</h2><div class="tabs"><button id="papers-tab" class="active">论文清单</button><button id="topic-tab">主题检索</button></div><div id="papers-input"><label for="papers">DOI、论文标题或链接</label><textarea id="papers" placeholder="每行一篇论文，例如：&#10;10.1038/s41467-021-24174-w&#10;或粘贴论文标题、出版社链接"></textarea><div class="hint">支持混合输入。重复 DOI 自动合并；每批默认最多下载 5 篇。</div></div><div id="topic-input" hidden><label for="topic">研究主题或关键词</label><textarea id="topic" placeholder="例如：skeletal editing C-O bond oxygen insertion&#10;可描述研究方向，也可直接输入英文检索式。"></textarea><div class="hint">默认手动选择候选。启用精准筛选后，符合规则的论文可自动下载。</div></div>
+<div id="input-error" class="input-error" role="alert"></div>
+<div class="quick-bar">
+ <div class="quick-bar-head"><strong>快捷能力开关（与工作空间设置联动）</strong><button type="button" class="plain" data-open-settings="agent">详细设置 →</button></div>
+ <div class="quick-switches">
+  <label class="quick-sw" id="qwrap-agent"><div><strong>AI 智能筛选</strong><span id="qsub-agent">正在读取配置…</span></div><input type="checkbox" id="quick-agent"></label>
+  <label class="quick-sw" id="qwrap-library"><div><strong>机构图书馆兜底</strong><span id="qsub-library">正在读取配置…</span></div><input type="checkbox" id="quick-library"></label>
+  <label class="quick-sw" id="qwrap-smart" hidden><div><strong>两级精准筛选</strong><span>多源检索 + 防杂质门禁</span></div><input type="checkbox" id="smart"></label>
+ </div>
+ <div id="quick-alert" class="quick-alert" role="alert"><span id="quick-alert-text"></span><button type="button" class="primary" id="quick-alert-go">前往配置 →</button></div>
+</div>
+<div id="topic-rules-wrap" hidden><details class="rules" id="rules-details"><summary>高级筛选与防杂质规则（研究领域已设为默认）</summary>
 <label for="domain">研究领域</label><input id="domain" value="molecular_skeletal_editing">
 <label for="bonds">目标键编辑（逗号分隔）</label><input id="bonds" value="C-N, C-O">
 <label for="intent">筛选目标</label><input id="intent" value="分子骨架编辑的一手合成实验，关注目标键断裂、重排或单原子置换">
@@ -49,8 +58,9 @@
 <label><input id="require-yield" type="checkbox" checked>必须有具体产率</label>
 <label><input id="require-si" type="checkbox" checked>必须有 SI PDF</label>
 <label for="reference-db">参考库路径（项目内，可选）</label><input id="reference-db" placeholder="留空仅查下载库">
-<p class="hint">若设置中已启用 DeepSeek，将共用任务预算并发送标题、摘要及少量正文和 SI 页面文本。未启用时由人工确认。</p>
-</details></div><div class="actions"><button class="primary" id="submit">创建下载任务 →</button><button id="preview">预览范围</button></div><div id="preview-result"></div></div><div><div class="card"><h2>从文献到可追溯的文件</h2><div class="flow"><span class="num">01</span><div><strong>Google Scholar 优先</strong><p>查找全文链接与其他版本，尝试公开来源。</p></div></div><div class="flow"><span class="num">02</span><div><strong>备用来源接续</strong><p>公开来源未取得正文后，尝试配置的 Sci-Hub 地址。</p></div></div><div class="flow"><span class="num">03</span><div><strong>正文与 SI 分别核对</strong><p>保留来源、文件哈希与待核对问题。</p></div></div></div><div class="notice">此阶段只获取文献。下载成功不代表身份已核对，也不会自动启动实验数据提取。</div></div></div></section>
+<div class="rules-actions"><p class="hint">修改后可点右侧「设为默认」，下次打开自动沿用。</p><div class="actions"><button type="button" id="save-topic-defaults">设为默认</button><button type="button" class="plain" id="reset-topic-defaults">恢复默认</button></div></div>
+</details></div>
+<div class="actions" style="margin-top:14px"><button class="primary" id="submit">创建下载任务 →</button><button id="preview">预览范围</button></div><div id="preview-result"></div></div><div><div class="card"><h2>从文献到可追溯的文件</h2><div class="flow"><span class="num">01</span><div><strong>OA 学术引擎 + 出版社</strong><p>优先查 OpenAlex / Unpaywall / Europe PMC / Semantic Scholar 并顺带获取免费 SI。</p></div></div><div class="flow"><span class="num">02</span><div><strong>Google Scholar 与备用来源</strong><p>公开来源未取得正文时自动顺延尝试 Scholar 与备用镜像。</p></div></div><div class="flow"><span class="num">03</span><div><strong>机构图书馆兜底 + 身份核对</strong><p>付费墙文章可走石河子大学 CARSI，正文与 SI 分别核对 DOI 身份。</p></div></div></div><div class="notice">此阶段只获取文献。下载成功不代表身份已核对，也不会自动启动实验数据提取。</div></div></div></section>
 <section id="view-jobs" class="view">
  <div id="jobs-list-pane">
   <div id="stats" class="stats"></div>
@@ -424,8 +434,122 @@ function toast(t){$('#toast').textContent=t;$('#toast').style.display='block';se
 async function api(url,options={}){let r=await fetch(url,{...options,headers:options.body instanceof FormData?{}:{'Content-Type':'application/json'}});let d=await r.json();if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:JSON.stringify(d.detail));return d}
 function safely(fn){return async(...args)=>{try{await fn(...args)}catch(e){toast(e.message)}}}
 document.querySelectorAll('.nav').forEach(n=>n.onclick=()=>switchView(n.dataset.view));
-function setMode(m){mode=m;$('#papers-input').hidden=m!=='papers';$('#topic-input').hidden=m!=='topic';$('#papers-tab').classList.toggle('active',m==='papers');$('#topic-tab').classList.toggle('active',m==='topic');$('#submit').textContent=m==='topic'?'检索候选论文 →':'创建下载任务 →';$('#preview-result').innerHTML=''}
+const DISCOVERY_DEFAULTS_KEY='pme_discovery_defaults_v1';
+const BASE_DISCOVERY_DEFAULTS={domain:'molecular_skeletal_editing',bonds:'C-N, C-O',intent:'分子骨架编辑的一手合成实验，关注目标键断裂、重排或单原子置换',smart:true,auto_pass:true,require_yield:true,require_si:true,reference_db:''};
+function loadDiscoveryDefaults(){
+ let saved={};
+ try{saved=JSON.parse(localStorage.getItem(DISCOVERY_DEFAULTS_KEY)||'{}')||{}}catch{}
+ const d={...BASE_DISCOVERY_DEFAULTS,...saved};
+ $('#domain').value=d.domain||'molecular_skeletal_editing';
+ $('#bonds').value=d.bonds??'C-N, C-O';
+ $('#intent').value=d.intent||BASE_DISCOVERY_DEFAULTS.intent;
+ $('#smart').checked=d.smart!==false;
+ $('#auto-pass').checked=d.auto_pass!==false;
+ $('#require-yield').checked=d.require_yield!==false;
+ $('#require-si').checked=d.require_si!==false;
+ $('#reference-db').value=d.reference_db||'';
+}
+function saveDiscoveryDefaults(silent=false){
+ const d={domain:$('#domain').value.trim()||'molecular_skeletal_editing',bonds:$('#bonds').value.trim(),intent:$('#intent').value.trim(),smart:$('#smart').checked,auto_pass:$('#auto-pass').checked,require_yield:$('#require-yield').checked,require_si:$('#require-si').checked,reference_db:$('#reference-db').value.trim()};
+ try{localStorage.setItem(DISCOVERY_DEFAULTS_KEY,JSON.stringify(d))}catch{}
+ if(!silent)toast('已将当前研究领域与筛选规则设为默认');
+}
+loadDiscoveryDefaults();
+$('#save-topic-defaults').onclick=()=>saveDiscoveryDefaults(false);
+$('#reset-topic-defaults').onclick=()=>{try{localStorage.removeItem(DISCOVERY_DEFAULTS_KEY)}catch{};loadDiscoveryDefaults();toast('已恢复默认研究领域与筛选规则')};
+
+function clearInputError(){
+ $('#papers').classList.remove('is-invalid');
+ $('#topic').classList.remove('is-invalid');
+ $('#input-error').classList.remove('show');
+ $('#input-error').textContent='';
+}
+function showInputError(el,msg){
+ clearInputError();
+ el.classList.add('is-invalid');
+ $('#input-error').textContent=msg;
+ $('#input-error').classList.add('show');
+ el.focus();
+ el.scrollIntoView({behavior:'smooth',block:'center'});
+ toast(msg);
+}
+$('#papers').addEventListener('input',clearInputError);
+$('#topic').addEventListener('input',clearInputError);
+
+function openSettingsPane(pane){
+ switchView('settings');
+ const btn=document.querySelector(`.settings-seg [data-spane="${pane}"]`);
+ if(btn)btn.click();
+}
+document.querySelectorAll('[data-open-settings]').forEach(b=>b.onclick=()=>openSettingsPane(b.dataset.openSettings));
+
+let quickAlertTarget='agent';
+function showQuickAlert(msg,pane){
+ quickAlertTarget=pane;
+ $('#quick-alert-text').textContent=msg;
+ $('#quick-alert').classList.add('show');
+ toast(msg);
+}
+function hideQuickAlert(){$('#quick-alert').classList.remove('show')}
+$('#quick-alert-go').onclick=()=>{hideQuickAlert();openSettingsPane(quickAlertTarget)};
+
+function syncQuickSwitches(){
+ const pLabel=settings.provider_label||presetOf(settings.provider||'deepseek').label;
+ const agentReady=!!settings.api_key_configured;
+ const libReady=!!settings.library_credentials_configured;
+ $('#quick-agent').checked=!!settings.agent_enabled&&agentReady;
+ $('#qwrap-agent').classList.toggle('is-unready',!agentReady);
+ $('#qsub-agent').textContent=agentReady?(pLabel+' · '+(settings.model||'默认模型')+(settings.agent_enabled?'（已开启）':'（未开启）')):'未配置密钥，点开前请先前往设置';
+ $('#quick-library').checked=!!settings.library_enabled&&libReady;
+ $('#qwrap-library').classList.toggle('is-unready',!libReady);
+ $('#qsub-library').textContent=libReady?('石河子大学 CARSI（'+(settings.library_username_masked||'已配账号')+'）'+(settings.library_enabled?'· 已开启':'· 未开启')):'未配置图书馆账号，点开前请先前往设置';
+}
+$('#quick-agent').onchange=safely(async()=>{
+ hideQuickAlert();
+ const want=$('#quick-agent').checked;
+ if(want&&!settings.api_key_configured){
+  $('#quick-agent').checked=false;
+  const pLabel=settings.provider_label||presetOf(settings.provider||'deepseek').label;
+  showQuickAlert(`尚未配置 ${pLabel} 筛选模型密钥，请先前往「工作空间设置 → 筛选模型」完成配置后再开启。`,'agent');
+  return;
+ }
+ $('#quick-agent').disabled=true;
+ try{
+  await api('/api/settings',{method:'PUT',body:JSON.stringify({agent_enabled:want})});
+  await loadSettings();
+  toast(want?'已开启 AI 智能筛选':'已关闭 AI 智能筛选');
+ }finally{$('#quick-agent').disabled=false}
+});
+$('#quick-library').onchange=safely(async()=>{
+ hideQuickAlert();
+ const want=$('#quick-library').checked;
+ if(want&&!settings.library_credentials_configured){
+  $('#quick-library').checked=false;
+  showQuickAlert('尚未配置石河子大学图书馆账号密码，请先前往「工作空间设置 → 机构图书馆」保存账号后再开启。','library');
+  return;
+ }
+ $('#quick-library').disabled=true;
+ try{
+  await api('/api/settings',{method:'PUT',body:JSON.stringify({library_enabled:want})});
+  await loadSettings();
+  toast(want?'已开启石河子大学图书馆兜底':'已关闭机构图书馆兜底');
+ }finally{$('#quick-library').disabled=false}
+});
+
+function setMode(m){mode=m;clearInputError();$('#papers-input').hidden=m!=='papers';$('#topic-input').hidden=m!=='topic';$('#topic-rules-wrap').hidden=m!=='topic';$('#qwrap-smart').hidden=m!=='topic';$('#papers-tab').classList.toggle('active',m==='papers');$('#topic-tab').classList.toggle('active',m==='topic');$('#submit').textContent=m==='topic'?'检索候选论文 →':'创建下载任务 →';$('#preview-result').innerHTML=''}
 $('#papers-tab').onclick=()=>setMode('papers');$('#topic-tab').onclick=()=>setMode('topic');
+function validateTaskInput(){
+ clearInputError();
+ if(mode==='topic'&&!$('#topic').value.trim()){
+  showInputError($('#topic'),'请先在上方输入研究主题或英文关键词（例如：skeletal editing C-O bond oxygen insertion）。');
+  return false;
+ }
+ if(mode==='papers'&&!$('#papers').value.trim()){
+  showInputError($('#papers'),'请先粘贴至少一篇论文的 DOI、标题或链接。');
+  return false;
+ }
+ return true;
+}
 function payload(){
 let rules={};
 if(mode==='topic' && $('#smart').checked) rules.triage={
@@ -435,7 +559,7 @@ if(mode==='topic' && $('#smart').checked) rules.triage={
  auto_approve_high_confidence:$('#auto-pass').checked,reference_db_path:$('#reference-db').value.trim()||null
 };
 return {...rules,mode,inputs:mode==='papers'?$('#papers').value.split('\n').map(x=>x.trim()).filter(Boolean):[],topic:mode==='topic'?$('#topic').value.trim():''}}
-$('#preview').onclick=safely(async()=>{let d=await api('/api/preview',{method:'POST',body:JSON.stringify(payload())});$('#preview-result').innerHTML=`<details open><summary>处理范围与预算（无网络、无模型调用）</summary><pre>${esc(JSON.stringify(d,null,2))}</pre></details>`});
+$('#preview').onclick=safely(async()=>{if(!validateTaskInput())return;let d=await api('/api/preview',{method:'POST',body:JSON.stringify(payload())});$('#preview-result').innerHTML=`<details open><summary>处理范围与预算（无网络、无模型调用）</summary><pre>${esc(JSON.stringify(d,null,2))}</pre></details>`});
 let jobPaperFilter='all';
 function closeJobDetail(){
  activeJob=null;
@@ -450,7 +574,7 @@ function openJobDetail(id){
  $('#job-detail').hidden=false;
  return showJob(id);
 }
-$('#submit').onclick=safely(async()=>{$('#submit').disabled=true;try{let d=await api('/api/jobs',{method:'POST',body:JSON.stringify(payload())});switchView('jobs');await openJobDetail(d.id)}finally{$('#submit').disabled=false}});
+$('#submit').onclick=safely(async()=>{if(!validateTaskInput())return;$('#submit').disabled=true;try{let d=await api('/api/jobs',{method:'POST',body:JSON.stringify(payload())});switchView('jobs');await openJobDetail(d.id)}finally{$('#submit').disabled=false}});
 async function refreshJobs(){
  try{
   if(activeJob){await showJob(activeJob);return}
@@ -729,6 +853,7 @@ async function loadSettings(){
  const envKey=settings.provider_env_key||presetOf($('#provider').value).env_key;
  $('#key-status').textContent=settings.api_key_configured?(settings.provider_local_no_key?pLabel+'（本机地址免密钥）已就绪。付费调用仍由下方开关控制。':'本地已检测到 '+pLabel+' 密钥（'+envKey+'）。付费调用仍由下方开关控制。'):'尚未就绪：请在项目 .env 中配置 '+envKey+(($('#provider').value==='custom')?'，并在下方填写中转站 API 地址':'')+'；界面不显示或保存密钥。';
  $('#model-sidebar').textContent=settings.agent_enabled?(settings.api_key_configured?pLabel+' Agent 已启用':'等待 '+pLabel+' 密钥'):'下载 Agent 未启用';
+ syncQuickSwitches();
 }
 $('#provider').onchange=()=>syncProviderUI($('#provider').value,'api-base','model','dl-model-list',true);
 $('#save-settings').onclick=safely(async()=>{
