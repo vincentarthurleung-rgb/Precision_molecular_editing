@@ -2,6 +2,15 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.10] - 2026-12-16
+
+### 导出事务提交、成品完整性与放行清单一致性校验（Fixed）
+- **为每档每次导出绑定唯一事务编号 `export_id`**：`export_editpredict.py` 在 `summary.json` 中写入 `export_id`，`extraction_v2/pipeline.py` 在显式导出与结构裁决自动重导出后将 `export_id` 持久化提交到 `state.json` 的 `exports_by_tier[tier]`；`workbench.exports()` 与 `workbench.download()` 严格校验 `summary.json` 的 `export_id` 与 `state.json` 已提交记录一致，未提交（如写入 `state.json` 失败导致 HTTP 500）的新文件绝不对外可见或允许下载。
+- **逐文件登记并校验成品 SHA256 哈希、大小与样本行数**：`export_editpredict.py` 将 `editpredict_dataset.jsonl`、`excluded.jsonl`、`editpredict_dataset.parquet` 及 `drug_edit_kg_export/{nodes.csv,edges.csv}` 的 `sha256` 与字节大小写入 `summary.json["artifact_hashes"]`；列表与下载前逐文件核对实时哈希、大小和 JSONL 实际行数，模拟文件混放或损坏时立即隐藏该档并拒绝下载（HTTP `404`）。
+- **下载前联动校验放行清单与来源 PDF 完整性**：`workbench.exports()` 实时通过 `layout.manifest_papers()` 与 `state.manifest_hash` 核对当前 `eligible-manifest.json` 范围及所有已登记来源 PDF 的 SHA256，论文撤回或来源文件被替换后旧导出包立即失效（HTTP `404`）。
+
+---
+
 ## [0.3.9] - 2026-12-16
 
 ### 导出编译版本绑定、队列优先级与重启标记二进制校验修复（Fixed）

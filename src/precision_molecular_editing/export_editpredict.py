@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 import hashlib
 import json
 from pathlib import Path
+import uuid
 
 from rdkit import Chem
 from rdkit.Chem.Scaffolds import MurckoScaffold
@@ -188,9 +189,24 @@ def export(root, cfg, papers, tier="cross-verified"):
             compile_id = json.loads((root/"state.json").read_text(encoding="utf-8")).get("compile_id")
         except (OSError, ValueError):
             compile_id = None
+    export_id = cfg.get("export_id") or uuid.uuid4().hex
+    artifact_hashes = {}
+    for rel in (
+        "editpredict_dataset.jsonl",
+        "excluded.jsonl",
+        "editpredict_dataset.parquet",
+        "drug_edit_kg_export/nodes.csv",
+        "drug_edit_kg_export/edges.csv",
+    ):
+        artifact_path = folder / rel
+        if artifact_path.is_file():
+            raw = artifact_path.read_bytes()
+            artifact_hashes[rel] = {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
     summary = {"tier": tier, "samples": len(accepted), "excluded": len(exclusions), "output": str(folder),
                "allowed_primary_classes": [] if allowed_classes is None else list(allowed_classes),
                "compiled_hashes": compiled_hashes,
+               "export_id": export_id,
+               "artifact_hashes": artifact_hashes,
                "splits": {name: sum(r["split"] == name for r in accepted) for name in ("train", "val", "test")}}
     if compile_id:
         summary["compile_id"] = compile_id

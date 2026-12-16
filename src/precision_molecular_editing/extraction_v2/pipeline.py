@@ -352,7 +352,12 @@ def resolve(root, conflict_id, action, smiles=None, note="", mapper=None):
                     for tier in existing_tiers:
                         tier_cfg = tier_exports.get(tier)
                         if tier_cfg is not None:
-                            export(root, {**tier_cfg, "compile_id": state["compile_id"]}, papers, tier)
+                            export_id = uuid.uuid4().hex
+                            export(root, {**tier_cfg, "compile_id": state["compile_id"], "export_id": export_id}, papers, tier)
+                            committed = dict(tier_cfg)
+                            committed["export_id"] = export_id
+                            state.setdefault("exports_by_tier", {})[tier] = committed
+                            atomic_write_json(root/"state.json", state)
                     return result
             raise ValueError("该分歧不存在或已经处理")
     except BlockingIOError as exc:
@@ -389,9 +394,13 @@ def run(cfg, command, tier="cross-verified", *, model=None, ocr=None, mapper=Non
                 if any(layout.sha(root/name) != state["compiled_hashes"][name]
                        for name in ("chemir.jsonl", "annotations.jsonl")):
                     raise ValueError("导出输入已变化，请重新编译")
-                export_cfg = {**cfg, "compile_id": state.get("compile_id")} if state.get("compile_id") else cfg
+                export_id = uuid.uuid4().hex
+                export_cfg = {**cfg, "export_id": export_id}
+                if state.get("compile_id"):
+                    export_cfg["compile_id"] = state["compile_id"]
                 result = export(root, export_cfg, papers, tier)
                 saved_export = export_settings(cfg)
+                saved_export["export_id"] = export_id
                 state["export"] = saved_export
                 state.setdefault("exports_by_tier", {})[tier] = saved_export
                 invalidated = [t for t in (state.get("invalidated_tiers") or []) if t != tier]

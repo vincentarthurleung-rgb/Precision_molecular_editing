@@ -331,27 +331,88 @@ class V2WorkbenchService:
     @staticmethod
     def exports(root):
         state = read(root/"state.json")
-        expected_hashes = state.get("compiled_hashes") if isinstance(state, dict) else None
+        if not isinstance(state, dict):
+            return {}
+        # 1. Verify current eligible-manifest.json and all registered source PDFs still match state.manifest_hash.
+        manifest_path = root.parent / "eligible-manifest.json"
+        if not manifest_path.is_file() or not state.get("manifest_hash"):
+            return {}
+        try:
+            papers = layout.manifest_papers(manifest_path)
+        except (OSError, ValueError, KeyError):
+            return {}
+        if digest(papers) != state.get("manifest_hash"):
+            return {}
+
+        # 2. Verify compiled inputs on disk match state.compiled_hashes.
+        expected_hashes = state.get("compiled_hashes")
         if not isinstance(expected_hashes, dict) or any(
             not (root/name).is_file() or layout.sha(root/name) != expected_hashes.get(name)
             for name in ("chemir.jsonl", "annotations.jsonl")
         ):
             return {}
+
         compile_id = state.get("compile_id")
         invalidated = set(state.get("invalidated_tiers") or [])
+        committed_by_tier = state.get("exports_by_tier") if isinstance(state.get("exports_by_tier"), dict) else {}
         result = {}
         for tier in TIERS:
             if tier in invalidated:
                 continue
+            committed = committed_by_tier.get(tier)
+            if not isinstance(committed, dict) or not committed.get("export_id"):
+                continue
             summary = read(safe_file(root, tier, "summary.json"))
             if not summary:
                 continue
+            # 3. Verify compilation version, input hashes, and committed export transaction ID.
             if summary.get("compiled_hashes") != expected_hashes:
                 continue
             if compile_id and summary.get("compile_id") != compile_id:
                 continue
-            files = [k for k, name in FILES.items() if safe_file(root, tier, name).is_file()]
-            if all(safe_file(root, tier, "drug_edit_kg_export", name).is_file() for name in ("nodes.csv", "edges.csv")):
+            if summary.get("export_id") != committed.get("export_id"):
+                continue
+            if "allowed_primary_classes" in committed and summary.get("allowed_primary_classes") != committed.get("allowed_primary_classes"):
+                continue
+
+            # 4. Verify every exported artifact against recorded SHA256, size, and sample count.
+            artifact_hashes = summary.get("artifact_hashes")
+            if not isinstance(artifact_hashes, dict) or "editpredict_dataset.jsonl" not in artifact_hashes or "excluded.jsonl" not in artifact_hashes:
+                continue
+            tier_dir = safe_file(root, tier)
+            integrity_ok = True
+            for rel, meta in artifact_hashes.items():
+                if not isinstance(meta, dict) or not meta.get("sha256") or not isinstance(meta.get("size"), int):
+                    integrity_ok = False
+                    break
+                parts = tuple(Path(rel).parts)
+                try:
+                    artifact_path = safe_file(tier_dir, *parts)
+                except ValueError:
+                    integrity_ok = False
+                    break
+                if not artifact_path.is_file():
+                    integrity_ok = False
+                    break
+                if artifact_path.stat().st_size != meta["size"] or layout.sha(artifact_path) != meta["sha256"]:
+                    integrity_ok = False
+                    break
+            if not integrity_ok:
+                continue
+            dataset_path = safe_file(tier_dir, "editpredict_dataset.jsonl")
+            actual_samples = sum(1 for line in dataset_path.read_text(encoding="utf-8").splitlines() if line.strip())
+            if actual_samples != summary.get("samples"):
+                continue
+
+            files = [
+                k for k, name in FILES.items()
+                if (name == "summary.json" or name in artifact_hashes) and safe_file(tier_dir, name).is_file()
+            ]
+            if (
+                "drug_edit_kg_export/nodes.csv" in artifact_hashes
+                and "drug_edit_kg_export/edges.csv" in artifact_hashes
+                and all(safe_file(tier_dir, "drug_edit_kg_export", name).is_file() for name in ("nodes.csv", "edges.csv"))
+            ):
                 files.append("kg_zip")
             result[tier] = {**summary, "artifacts": files}
         return result

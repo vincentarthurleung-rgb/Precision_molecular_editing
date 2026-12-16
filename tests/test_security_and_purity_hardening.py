@@ -911,6 +911,7 @@ def test_alternating_resume_and_continue_preserves_fresh_paper_priority(tmp_path
 
 def test_stale_export_hidden_and_download_blocked_after_failed_recompile_or_invalidate(tmp_path, monkeypatch):
     from precision_molecular_editing.extraction_v2 import layout
+    from precision_molecular_editing.sources import digest
 
     monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
     monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
@@ -927,23 +928,109 @@ def test_stale_export_hidden_and_download_blocked_after_failed_recompile_or_inva
     tier_dir = v2_root / "cross-verified"
     tier_dir.mkdir(parents=True, exist_ok=True)
 
+    pdf_path = v2_root.parent / "paper.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%original\n")
+    pdf_sha = layout.sha(pdf_path)
+    triage_rep = {"status": "eligible_for_extraction", "asset_hashes": {"a1": pdf_sha}}
+    papers = [
+        {
+            "id": "p1",
+            "doi": "10.1038/s41467-025-62547-7",
+            "triage_report": triage_rep,
+            "data": {"doi": "10.1038/s41467-025-62547-7", "triage": triage_rep},
+            "assets": [
+                {
+                    "id": "a1",
+                    "role": "paper",
+                    "path": str(pdf_path),
+                    "sha256": pdf_sha,
+                    "data": {"identity": {"status": "verified"}, "content_type": "application/pdf"},
+                }
+            ],
+        }
+    ]
+    manifest_path = v2_root.parent / "eligible-manifest.json"
+    manifest_payload = {
+        "schema": "pme.acquisition.v1",
+        "job_id": jid,
+        "triage_report": {"profile": {"enabled": True}},
+        "papers": papers,
+    }
+    manifest_path.write_text(json.dumps(manifest_payload), encoding="utf-8")
+    manifest_hash = digest(layout.manifest_papers(manifest_path))
+
     (v2_root / "chemir.jsonl").write_text('{"reaction_id":"r1"}\n', encoding="utf-8")
     (v2_root / "annotations.jsonl").write_text('{"reaction_id":"r1","structure_status":"cross_verified_exact"}\n', encoding="utf-8")
     hashes_v1 = {name: layout.sha(v2_root / name) for name in ("chemir.jsonl", "annotations.jsonl")}
-    (v2_root / "state.json").write_text(
-        json.dumps({"compile_id": "comp-v1", "compiled_hashes": hashes_v1}),
-        encoding="utf-8",
-    )
-    (tier_dir / "editpredict_dataset.jsonl").write_text('{"reaction_id":"r1"}\n', encoding="utf-8")
-    (tier_dir / "summary.json").write_text(
-        json.dumps({"tier": "cross-verified", "samples": 1, "compile_id": "comp-v1", "compiled_hashes": hashes_v1}),
-        encoding="utf-8",
-    )
 
-    # Matching compilation version & hashes -> visible and downloadable.
+    ds_path = tier_dir / "editpredict_dataset.jsonl"
+    ex_path = tier_dir / "excluded.jsonl"
+    ds_bytes = b'{"reaction_id":"r1"}\n'
+    ex_bytes = b""
+    ds_path.write_bytes(ds_bytes)
+    ex_path.write_bytes(ex_bytes)
+    artifact_hashes = {
+        "editpredict_dataset.jsonl": {"sha256": layout.sha(ds_path), "size": len(ds_bytes)},
+        "excluded.jsonl": {"sha256": layout.sha(ex_path), "size": len(ex_bytes)},
+    }
+    state_v1 = {
+        "manifest_hash": manifest_hash,
+        "compile_id": "comp-v1",
+        "compiled_hashes": hashes_v1,
+        "exports_by_tier": {
+            "cross-verified": {
+                "export_id": "exp-v1",
+                "allowed_primary_classes": ["skeletal_editing"],
+            }
+        },
+    }
+    summary_v1 = {
+        "tier": "cross-verified",
+        "samples": 1,
+        "allowed_primary_classes": ["skeletal_editing"],
+        "compile_id": "comp-v1",
+        "compiled_hashes": hashes_v1,
+        "export_id": "exp-v1",
+        "artifact_hashes": artifact_hashes,
+    }
+    (v2_root / "state.json").write_text(json.dumps(state_v1), encoding="utf-8")
+    (tier_dir / "summary.json").write_text(json.dumps(summary_v1), encoding="utf-8")
+
+    # Matching manifest, compilation version, committed export_id, and artifact hashes -> downloadable.
     assert "cross-verified" in wb.exports(v2_root)
     name, payload = wb.download(jid, "cross-verified", "dataset_jsonl")
     assert name == "editpredict_dataset.jsonl" and b"r1" in payload
+
+    # P1 (uncommitted export): summary has new export_id (e.g. state.json write failed) -> hidden & 404.
+    (tier_dir / "summary.json").write_text(json.dumps({**summary_v1, "export_id": "exp-uncommitted"}), encoding="utf-8")
+    assert wb.exports(v2_root) == {}
+    with pytest.raises(KeyError):
+        wb.download(jid, "cross-verified", "dataset_jsonl")
+    (tier_dir / "summary.json").write_text(json.dumps(summary_v1), encoding="utf-8")
+    assert "cross-verified" in wb.exports(v2_root)
+
+    # P1 (artifact file mix-up / tampering): dataset JSONL replaced with different content -> hidden & 404.
+    ds_path.write_bytes(b'{"reaction_id":"r1","primary_class":"oxidation"}\n')
+    assert wb.exports(v2_root) == {}
+    with pytest.raises(KeyError):
+        wb.download(jid, "cross-verified", "dataset_jsonl")
+    ds_path.write_bytes(ds_bytes)
+    assert "cross-verified" in wb.exports(v2_root)
+
+    # P2 (source PDF tampered or paper withdrawn from manifest): hidden & 404.
+    pdf_path.write_bytes(b"%PDF-1.4\n%tampered\n")
+    assert wb.exports(v2_root) == {}
+    with pytest.raises(KeyError):
+        wb.download(jid, "cross-verified", "dataset_jsonl")
+    pdf_path.write_bytes(b"%PDF-1.4\n%original\n")
+    assert "cross-verified" in wb.exports(v2_root)
+
+    manifest_path.write_text(json.dumps({**manifest_payload, "papers": []}), encoding="utf-8")
+    assert wb.exports(v2_root) == {}
+    with pytest.raises(KeyError):
+        wb.download(jid, "cross-verified", "dataset_jsonl")
+    manifest_path.write_text(json.dumps(manifest_payload), encoding="utf-8")
+    assert "cross-verified" in wb.exports(v2_root)
 
     # Failure scenario 1: annotations.jsonl overwritten with structure_conflict, state.json write failed.
     (v2_root / "annotations.jsonl").write_text('{"reaction_id":"r1","structure_status":"structure_conflict"}\n', encoding="utf-8")
@@ -954,7 +1041,7 @@ def test_stale_export_hidden_and_download_blocked_after_failed_recompile_or_inva
     # Failure scenario 2: state.json updated to comp-v2 with new hashes, but invalidate() failed to delete old summary.json.
     hashes_v2 = {name: layout.sha(v2_root / name) for name in ("chemir.jsonl", "annotations.jsonl")}
     (v2_root / "state.json").write_text(
-        json.dumps({"compile_id": "comp-v2", "compiled_hashes": hashes_v2}),
+        json.dumps({**state_v1, "compile_id": "comp-v2", "compiled_hashes": hashes_v2}),
         encoding="utf-8",
     )
     assert wb.exports(v2_root) == {}
