@@ -38,7 +38,28 @@
 </div>
 <div id="batch-bar" class="toolbar" hidden><label for="batch">下载任务</label><select id="batch"></select><button id="batch-refresh">刷新</button></div>
 <div id="no-batch" class="card empty" hidden><h2>还没有通过门禁的任务</h2><p>在主题检索中启用精准筛选，完成全文复核后即可选择任务。</p><button data-go="new" class="primary">前往检索</button></div>
-<section id="view-new" class="view active"><div class="grid"><div class="card"><h2>添加下载任务</h2><div class="tabs"><button id="papers-tab" class="active">论文清单</button><button id="topic-tab">主题检索</button></div><div id="papers-input"><label for="papers">DOI、论文标题或链接</label><textarea id="papers" placeholder="每行一篇论文，例如：&#10;10.1038/s41467-021-24174-w&#10;或粘贴论文标题、出版社链接"></textarea><div class="hint">支持混合输入。重复 DOI 自动合并；每批默认最多下载 5 篇。</div></div><div id="topic-input" hidden><label for="topic">研究主题或关键词</label><textarea id="topic" placeholder="例如：skeletal editing C-O bond oxygen insertion&#10;可描述研究方向，也可直接输入英文检索式。"></textarea><div class="hint">默认手动选择候选。启用精准筛选后，符合规则的论文可自动下载。</div></div>
+<section id="view-new" class="view active"><div class="grid"><div class="card"><h2>添加下载任务</h2><div class="tabs"><button id="papers-tab" class="active">论文清单</button><button id="topic-tab">主题检索</button></div><div id="papers-input"><label for="papers">DOI、论文标题或链接</label><textarea id="papers" placeholder="每行一篇论文，例如：&#10;10.1038/s41467-021-24174-w&#10;或粘贴论文标题、出版社链接"></textarea><div class="hint">支持混合输入。重复 DOI 自动合并；每批默认最多下载 5 篇。</div></div><div id="topic-input" hidden>
+ <div class="edit-picker" aria-label="快捷选择分子编辑方向">
+  <div class="edit-picker-row">
+   <span class="edit-picker-label">编辑范围</span>
+   <button type="button" class="pill-pick active" data-scope="skeletal">骨架编辑（内周）</button>
+   <button type="button" class="pill-pick" data-scope="peripheral">外周精准编辑</button>
+  </div>
+  <div class="edit-picker-row">
+   <span class="edit-picker-label">目标键</span>
+   <button type="button" class="pill-pick" data-bond="C-O">C–O</button>
+   <button type="button" class="pill-pick" data-bond="C-N">C–N</button>
+   <button type="button" class="pill-pick" data-bond="C-C">C–C</button>
+   <button type="button" class="pill-pick" data-bond="C-F">C–F</button>
+   <button type="button" class="pill-pick" data-bond="C-Cl">C–Cl</button>
+   <button type="button" class="pill-pick" data-bond="C-S">C–S</button>
+   <button type="button" class="pill-pick" data-bond="C-H">C–H</button>
+  </div>
+ </div>
+ <div class="topic-label-row"><label for="topic">研究主题或关键词（自动记住，换方向时清空重写或点上方胶囊）</label><button type="button" class="plain" id="clear-topic">清空重写</button></div>
+ <textarea id="topic" placeholder="点击上方编辑方向自动填入，或直接输入你的研究主题／英文检索式。"></textarea>
+ <div class="hint">已输入或生成的主题会自动保存在本机，下次打开直接沿用；启用两级精准筛选后，符合规则的论文可自动下载。</div>
+</div>
 <div id="input-error" class="input-error" role="alert"></div>
 <div class="quick-bar">
  <div class="quick-bar-head"><strong>快捷能力开关（与工作空间设置联动）</strong><button type="button" class="plain" data-open-settings="agent">详细设置 →</button></div>
@@ -435,13 +456,51 @@ async function api(url,options={}){let r=await fetch(url,{...options,headers:opt
 function safely(fn){return async(...args)=>{try{await fn(...args)}catch(e){toast(e.message)}}}
 document.querySelectorAll('.nav').forEach(n=>n.onclick=()=>switchView(n.dataset.view));
 const DISCOVERY_DEFAULTS_KEY='pme_discovery_defaults_v1';
-const BASE_DISCOVERY_DEFAULTS={domain:'molecular_skeletal_editing',bonds:'C-N, C-O',intent:'分子骨架编辑的一手合成实验，关注目标键断裂、重排或单原子置换',smart:true,auto_pass:true,require_yield:true,require_si:true,reference_db:''};
+const EDIT_BOND_KEYWORDS={
+ 'C-O':'C-O bond oxygen insertion deletion',
+ 'C-N':'C-N bond nitrogen insertion deletion',
+ 'C-C':'C-C bond carbon insertion deletion',
+ 'C-F':'C-F bond fluorination defluorination',
+ 'C-Cl':'C-Cl bond chlorination dechlorination',
+ 'C-S':'C-S bond sulfur insertion',
+ 'C-H':'C-H bond selective functionalization'
+};
+const EDIT_SCOPE_META={
+ skeletal:{prefix:'skeletal editing single-atom',domain:'molecular_skeletal_editing',intent:'分子骨架编辑的一手合成实验，关注目标键断裂、重排或单原子置换'},
+ peripheral:{prefix:'peripheral molecular editing late-stage',domain:'peripheral_molecular_editing',intent:'外周精准分子编辑的一手合成实验，关注目标键位点选择性修饰或官能团置换'}
+};
+const BASE_DISCOVERY_DEFAULTS={scope:'skeletal',selected_bonds:['C-O'],topic:'skeletal editing single-atom C-O bond oxygen insertion deletion',domain:'molecular_skeletal_editing',bonds:'C-O',intent:EDIT_SCOPE_META.skeletal.intent,smart:true,auto_pass:true,require_yield:true,require_si:true,reference_db:''};
+let selectedScope='skeletal',selectedBonds=['C-O'];
+
+function buildTopicFromSelection(scope,bonds){
+ const meta=EDIT_SCOPE_META[scope]||EDIT_SCOPE_META.skeletal;
+ if(!bonds.length)return meta.prefix;
+ if(bonds.length===1)return meta.prefix+' '+(EDIT_BOND_KEYWORDS[bonds[0]]||(bonds[0]+' bond'));
+ return meta.prefix+' '+bonds.join(' ')+' bond';
+}
+function renderEditPicker(){
+ document.querySelectorAll('.pill-pick[data-scope]').forEach(b=>b.classList.toggle('active',b.dataset.scope===selectedScope));
+ document.querySelectorAll('.pill-pick[data-bond]').forEach(b=>b.classList.toggle('active',selectedBonds.includes(b.dataset.bond)));
+}
+function applySelectionToFields(){
+ const meta=EDIT_SCOPE_META[selectedScope]||EDIT_SCOPE_META.skeletal;
+ $('#domain').value=meta.domain;
+ $('#bonds').value=selectedBonds.join(', ');
+ $('#intent').value=meta.intent;
+ $('#topic').value=buildTopicFromSelection(selectedScope,selectedBonds);
+ clearInputError();
+ saveDiscoveryDefaults(true);
+}
 function loadDiscoveryDefaults(){
  let saved={};
  try{saved=JSON.parse(localStorage.getItem(DISCOVERY_DEFAULTS_KEY)||'{}')||{}}catch{}
  const d={...BASE_DISCOVERY_DEFAULTS,...saved};
+ selectedScope=EDIT_SCOPE_META[d.scope]?d.scope:'skeletal';
+ selectedBonds=Array.isArray(d.selected_bonds)?d.selected_bonds.filter(Boolean):String(d.bonds||'C-O').split(/[,，]/).map(x=>x.trim()).filter(Boolean);
+ renderEditPicker();
+ $('#topic').value=typeof d.topic==='string'?d.topic:buildTopicFromSelection(selectedScope,selectedBonds);
  $('#domain').value=d.domain||'molecular_skeletal_editing';
- $('#bonds').value=d.bonds??'C-N, C-O';
+ $('#bonds').value=d.bonds??selectedBonds.join(', ');
  $('#intent').value=d.intent||BASE_DISCOVERY_DEFAULTS.intent;
  $('#smart').checked=d.smart!==false;
  $('#auto-pass').checked=d.auto_pass!==false;
@@ -450,13 +509,34 @@ function loadDiscoveryDefaults(){
  $('#reference-db').value=d.reference_db||'';
 }
 function saveDiscoveryDefaults(silent=false){
- const d={domain:$('#domain').value.trim()||'molecular_skeletal_editing',bonds:$('#bonds').value.trim(),intent:$('#intent').value.trim(),smart:$('#smart').checked,auto_pass:$('#auto-pass').checked,require_yield:$('#require-yield').checked,require_si:$('#require-si').checked,reference_db:$('#reference-db').value.trim()};
+ const d={scope:selectedScope,selected_bonds:selectedBonds,topic:$('#topic').value,domain:$('#domain').value.trim()||'molecular_skeletal_editing',bonds:$('#bonds').value.trim(),intent:$('#intent').value.trim(),smart:$('#smart').checked,auto_pass:$('#auto-pass').checked,require_yield:$('#require-yield').checked,require_si:$('#require-si').checked,reference_db:$('#reference-db').value.trim()};
  try{localStorage.setItem(DISCOVERY_DEFAULTS_KEY,JSON.stringify(d))}catch{}
- if(!silent)toast('已将当前研究领域与筛选规则设为默认');
+ if(!silent)toast('已将当前研究方向、主题与筛选规则设为默认');
 }
 loadDiscoveryDefaults();
+document.querySelectorAll('.pill-pick[data-scope]').forEach(btn=>btn.onclick=()=>{
+ selectedScope=btn.dataset.scope;
+ renderEditPicker();
+ applySelectionToFields();
+});
+document.querySelectorAll('.pill-pick[data-bond]').forEach(btn=>btn.onclick=()=>{
+ const bond=btn.dataset.bond;
+ if(selectedBonds.includes(bond)){
+  if(selectedBonds.length>1)selectedBonds=selectedBonds.filter(x=>x!==bond);
+ }else{
+  selectedBonds=[...selectedBonds,bond];
+ }
+ renderEditPicker();
+ applySelectionToFields();
+});
+$('#clear-topic').onclick=()=>{
+ $('#topic').value='';
+ clearInputError();
+ saveDiscoveryDefaults(true);
+ $('#topic').focus();
+};
 $('#save-topic-defaults').onclick=()=>saveDiscoveryDefaults(false);
-$('#reset-topic-defaults').onclick=()=>{try{localStorage.removeItem(DISCOVERY_DEFAULTS_KEY)}catch{};loadDiscoveryDefaults();toast('已恢复默认研究领域与筛选规则')};
+$('#reset-topic-defaults').onclick=()=>{try{localStorage.removeItem(DISCOVERY_DEFAULTS_KEY)}catch{};loadDiscoveryDefaults();toast('已恢复默认研究方向与筛选规则')};
 
 function clearInputError(){
  $('#papers').classList.remove('is-invalid');
@@ -474,7 +554,7 @@ function showInputError(el,msg){
  toast(msg);
 }
 $('#papers').addEventListener('input',clearInputError);
-$('#topic').addEventListener('input',clearInputError);
+$('#topic').addEventListener('input',()=>{clearInputError();saveDiscoveryDefaults(true)});
 
 function openSettingsPane(pane){
  switchView('settings');

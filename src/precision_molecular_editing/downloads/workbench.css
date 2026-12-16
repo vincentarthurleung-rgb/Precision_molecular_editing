@@ -542,6 +542,30 @@ textarea.is-invalid,input.is-invalid{
 .quick-alert button{padding:5px 11px;font-size:12px;border-radius:8px;white-space:nowrap}
 .rules-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
 .rules-actions .hint{margin:0}
+.edit-picker{
+ margin-bottom:14px;padding:12px 14px;border-radius:12px;
+ background:var(--surface-sub);border:1px solid var(--line);
+ display:flex;flex-direction:column;gap:10px;
+}
+.edit-picker-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.edit-picker-label{font-size:12px;font-weight:600;color:var(--muted);min-width:64px;flex-shrink:0}
+.pill-pick{
+ padding:5px 12px;font-size:12.5px;font-weight:560;border-radius:999px;
+ border:1px solid var(--line);background:var(--glass-bg);color:var(--ink);
+ cursor:pointer;transition:all .16s ease;
+}
+.pill-pick:hover{border-color:var(--line-strong);background:var(--pale)}
+.pill-pick.active{
+ background:var(--green);color:#fff;border-color:var(--green);
+ box-shadow:0 3px 10px -4px rgba(39,99,75,.5);
+}
+:root[data-theme="dark"] .pill-pick.active{
+ background:rgba(45,212,160,.22);color:#8af5d0;border-color:rgba(45,212,160,.45);
+ box-shadow:0 3px 12px -4px rgba(0,0,0,.5);
+}
+.topic-label-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:7px}
+.topic-label-row label{margin:0}
+.topic-label-row button{padding:3px 10px;font-size:12px;border-radius:7px}
 @media(max-width:860px){.job-kpi{grid-template-columns:repeat(2,1fr)}}
 #toast{
  max-width:min(500px,90vw);overflow-wrap:anywhere;
