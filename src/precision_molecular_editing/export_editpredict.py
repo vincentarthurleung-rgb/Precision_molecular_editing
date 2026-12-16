@@ -1,6 +1,7 @@
 """Revalidate admission before exporting leakage-connected paper/scaffold groups."""
 import csv
 from collections import Counter, defaultdict
+import hashlib
 import json
 from pathlib import Path
 
@@ -177,9 +178,22 @@ def export(root, cfg, papers, tier="cross-verified"):
         pq.write_table(pa.Table.from_pylist(accepted), folder/"editpredict_dataset.parquet")
     if cfg.get("drug_edit_kg"):
         write_kg(folder/"drug_edit_kg_export", accepted)
+    compiled_hashes = {
+        name: hashlib.sha256((root/name).read_bytes()).hexdigest()
+        for name in ("chemir.jsonl", "annotations.jsonl")
+    }
+    compile_id = cfg.get("compile_id")
+    if not compile_id and (root/"state.json").is_file():
+        try:
+            compile_id = json.loads((root/"state.json").read_text(encoding="utf-8")).get("compile_id")
+        except (OSError, ValueError):
+            compile_id = None
     summary = {"tier": tier, "samples": len(accepted), "excluded": len(exclusions), "output": str(folder),
                "allowed_primary_classes": [] if allowed_classes is None else list(allowed_classes),
+               "compiled_hashes": compiled_hashes,
                "splits": {name: sum(r["split"] == name for r in accepted) for name in ("train", "val", "test")}}
+    if compile_id:
+        summary["compile_id"] = compile_id
     if allowed_classes is None:
         summary["allowed_primary_classes_unfiltered"] = True
     summary.update(positive=sum(r["is_positive"] for r in accepted),

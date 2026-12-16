@@ -24,7 +24,7 @@ def is_valid_restart_marker(marker: Path) -> bool:
     if not marker.is_file():
         return False
     try:
-        return marker.read_text(encoding="utf-8").strip() == RESTART_MARKER_TOKEN
+        return marker.read_bytes().strip() == RESTART_MARKER_TOKEN.encode("ascii")
     except OSError:
         return False
 

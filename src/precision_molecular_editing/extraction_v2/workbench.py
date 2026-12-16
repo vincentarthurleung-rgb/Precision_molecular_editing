@@ -11,6 +11,7 @@ import re
 import shutil
 from threading import Lock
 from urllib.parse import urlsplit
+import uuid
 from zipfile import ZipFile, ZIP_DEFLATED
 
 import httpx
@@ -329,14 +330,30 @@ class V2WorkbenchService:
 
     @staticmethod
     def exports(root):
+        state = read(root/"state.json")
+        expected_hashes = state.get("compiled_hashes") if isinstance(state, dict) else None
+        if not isinstance(expected_hashes, dict) or any(
+            not (root/name).is_file() or layout.sha(root/name) != expected_hashes.get(name)
+            for name in ("chemir.jsonl", "annotations.jsonl")
+        ):
+            return {}
+        compile_id = state.get("compile_id")
+        invalidated = set(state.get("invalidated_tiers") or [])
         result = {}
         for tier in TIERS:
+            if tier in invalidated:
+                continue
             summary = read(safe_file(root, tier, "summary.json"))
-            if summary:
-                files = [k for k, name in FILES.items() if safe_file(root, tier, name).is_file()]
-                if all(safe_file(root, tier, "drug_edit_kg_export", name).is_file() for name in ("nodes.csv", "edges.csv")):
-                    files.append("kg_zip")
-                result[tier] = {**summary, "artifacts": files}
+            if not summary:
+                continue
+            if summary.get("compiled_hashes") != expected_hashes:
+                continue
+            if compile_id and summary.get("compile_id") != compile_id:
+                continue
+            files = [k for k, name in FILES.items() if safe_file(root, tier, name).is_file()]
+            if all(safe_file(root, tier, "drug_edit_kg_export", name).is_file() for name in ("nodes.csv", "edges.csv")):
+                files.append("kg_zip")
+            result[tier] = {**summary, "artifacts": files}
         return result
 
     def details(self, jid):
@@ -452,6 +469,7 @@ class V2WorkbenchService:
                 elif action == "reject":
                     excluded[rid] = entry
                 pipeline._apply_tier_snapshot(root, state)
+                state["compile_id"] = uuid.uuid4().hex
                 atomic_write_json(root/"state.json", state)
                 for tier in TIERS:
                     invalidate(root/tier)

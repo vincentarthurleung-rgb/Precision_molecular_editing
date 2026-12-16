@@ -149,11 +149,8 @@ class Service:
         self.store.job(jid)
         self.store.execute("UPDATE jobs SET control=?,updated_at=? WHERE id=?", ("" if action in ("resume", "continue") else action, now(), jid))
         if action == "continue":
-            # Advance the next batch of never-attempted queued papers without re-queuing partial/failed papers.
-            for p in self.store.papers(jid):
-                if p["selected"] and p["status"] == "queued" and p["data"].get("retry_requested"):
-                    p["data"].pop("retry_requested", None)
-                    self.store.update_paper(p["id"], p["data"], "queued")
+            # Advance the next batch without re-queuing partial/failed papers and without
+            # clearing retry_requested on already-attempted papers so fresh papers always run first.
             self.store.update_job(jid, "queued")
         elif action == "resume":
             retryable = {"blocked", "waiting_model", "failed", "budget_stopped", "unavailable", "partial"}
@@ -235,12 +232,15 @@ class Service:
                 return self.report(jid, agent)
             completed = 0
             deferred = False
-            # Process never-attempted queued papers before retried papers so a partial/failed paper
-            # can never starve remaining queued papers when max_papers is small.
+            # Process never-attempted queued papers before previously attempted or retried papers
+            # so alternating retry/continue can never let an older paper jump ahead of fresh ones.
             ordered_papers = [
                 p for _, p in sorted(
                     enumerate(self.store.papers(jid)),
-                    key=lambda item: (1 if item[1]["data"].get("retry_requested") else 0, item[0]),
+                    key=lambda item: (
+                        1 if (item[1]["data"].get("retry_requested") or item[1]["data"].get("attempted_once")) else 0,
+                        item[0],
+                    ),
                 )
             ]
             for paper in ordered_papers:
@@ -259,7 +259,11 @@ class Service:
                 if completed >= cfg["max_papers"]:
                     deferred = True
                     break
-                if paper["data"].pop("retry_requested", None):
+                changed_flags = bool(paper["data"].pop("retry_requested", None))
+                if not paper["data"].get("attempted_once"):
+                    paper["data"]["attempted_once"] = True
+                    changed_flags = True
+                if changed_flags:
                     self.store.update_paper(paper["id"], paper["data"], paper["status"])
                 self.checkpoint(jid)
                 try:

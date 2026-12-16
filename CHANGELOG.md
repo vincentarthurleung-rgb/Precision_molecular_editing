@@ -2,6 +2,15 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.9] - 2026-12-16
+
+### 导出编译版本绑定、队列优先级与重启标记二进制校验修复（Fixed）
+- **绑定导出产物与编译版本标识，彻底阻断重编译失败后下载旧数据集**：`extraction_v2/pipeline.py` 每次编译（以及 `workbench.review_record()` 变更人工审阅状态）生成独立 `compile_id`，`export_editpredict.py` 将 `compile_id` 与 `compiled_hashes` 写入 `summary.json`；`workbench.exports()` 与 `workbench.download()` 共用严格一致性校验（磁盘 `chemir.jsonl`/`annotations.jsonl` 实时哈希、未失效状态、`summary.json` 的 `compile_id` 与 `compiled_hashes` 全部一致才可见并允许下载），无论 `state.json` 写入失败还是清理旧摘要失败，旧数据集均立刻隐藏并返回 HTTP `404`。
+- **修复交替点击“重试未完成”与“继续下一批”时的下载顺序**：`downloads/service.py` 在 `continue` 时保留已有论文的 `retry_requested` 标记，并持久记录 `attempted_once`；队列排序严格确保从未尝试过的论文优先于任何已尝试/重试论文（严格 `A → B → C → A`）。
+- **二进制安全校验桌面重启标记**：`desktop.py` 的 `is_valid_restart_marker()` 改用 `read_bytes()` 直接比对 ASCII 令牌字节，损坏的非 UTF-8 文件不会抛出 `UnicodeDecodeError` 或中断桌面重启监视线程。
+
+---
+
 ## [0.3.8] - 2026-12-15
 
 ### 事务一致性、分批下载队列与原子重启标记修复（Fixed）

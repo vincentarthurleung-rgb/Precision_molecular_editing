@@ -588,11 +588,15 @@ def test_desktop_restart_failure_releases_exclusive_lock(tmp_path, monkeypatch):
     cfg_path.write_text('{"root":"outputs/downloads","env_file":".env"}', encoding="utf-8")
     client = TestClient(create_app(cfg_path), raise_server_exceptions=False)
 
-    # 0-byte or truncated marker must never be considered valid by the desktop watcher.
+    # 0-byte, truncated, or corrupted non-UTF-8 marker must never be considered valid or raise.
     empty_marker = tmp_path / "work" / "empty_probe"
     empty_marker.parent.mkdir(parents=True, exist_ok=True)
     empty_marker.write_text("", encoding="utf-8")
     assert is_valid_restart_marker(empty_marker) is False
+    empty_marker.write_bytes(b"\xff\xfe\x80\x00")
+    assert is_valid_restart_marker(empty_marker) is False
+    empty_marker.write_text(RESTART_MARKER_TOKEN + "\n", encoding="utf-8")
+    assert is_valid_restart_marker(empty_marker) is True
 
     # Simulate an I/O error right after the temp file is created (before atomic publish).
     real_replace = os.replace
@@ -856,3 +860,103 @@ def test_continue_batch_advances_to_second_paper_when_first_is_partial(tmp_path,
     res3 = svc.run(jid)
     assert res3["status"] == "batch_limit"
     assert dispatched[-1] == "10.1038/third-fresh"
+
+
+def test_alternating_resume_and_continue_preserves_fresh_paper_priority(tmp_path, monkeypatch):
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg = dl_config.validate(
+        {
+            "root": str(tmp_path / "outputs/downloads"),
+            "env_file": str(tmp_path / ".env"),
+            "mode": "papers",
+            "inputs": ["10.1038/paper-a", "10.1038/paper-b", "10.1038/paper-c"],
+            "max_papers": 1,
+        }
+    )
+    svc = Service(cfg)
+    jid = svc.create()
+
+    dispatched = []
+
+    def fake_paper(self, job_id, paper, cfg_, net, browser, agent):
+        doi_val = paper["data"]["doi"]
+        dispatched.append(doi_val)
+        if doi_val == "10.1038/paper-a":
+            paper["data"]["paper_status"] = "verified"
+            paper["data"]["si_status"] = "not_found_not_proven_absent"
+            self.store.update_paper(paper["id"], paper["data"], "partial")
+        else:
+            paper["data"]["paper_status"] = "verified"
+            paper["data"]["si_status"] = "verified"
+            self.store.update_paper(paper["id"], paper["data"], "complete")
+
+    monkeypatch.setattr(Service, "_paper", fake_paper)
+    monkeypatch.setattr(Service, "_has", lambda self, pid, role: self.store.paper(pid)["status"] == "complete")
+
+    # Run 1: A -> partial; B, C queued
+    assert svc.run(jid)["status"] == "batch_limit"
+    # Click "重试未完成" (resume): B (fresh) must run before A (retried)
+    svc.control(jid, "resume")
+    assert svc.run(jid)["status"] == "batch_limit"
+    # Click "继续下一批" (continue): C (fresh) MUST run before A (already attempted)!
+    svc.control(jid, "continue")
+    assert svc.run(jid)["status"] == "batch_limit"
+    # Next continue: all fresh papers done, now A runs
+    svc.control(jid, "continue")
+    svc.run(jid)
+    assert dispatched == ["10.1038/paper-a", "10.1038/paper-b", "10.1038/paper-c", "10.1038/paper-a"]
+
+
+def test_stale_export_hidden_and_download_blocked_after_failed_recompile_or_invalidate(tmp_path, monkeypatch):
+    from precision_molecular_editing.extraction_v2 import layout
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env"}', encoding="utf-8")
+
+    app = create_app(cfg_path)
+    jid = app.state.service.create(inputs=["10.1038/s41467-025-62547-7"], mode="papers")
+    wb = app.state.workbench
+    v2_root = wb.root(jid)
+    tier_dir = v2_root / "cross-verified"
+    tier_dir.mkdir(parents=True, exist_ok=True)
+
+    (v2_root / "chemir.jsonl").write_text('{"reaction_id":"r1"}\n', encoding="utf-8")
+    (v2_root / "annotations.jsonl").write_text('{"reaction_id":"r1","structure_status":"cross_verified_exact"}\n', encoding="utf-8")
+    hashes_v1 = {name: layout.sha(v2_root / name) for name in ("chemir.jsonl", "annotations.jsonl")}
+    (v2_root / "state.json").write_text(
+        json.dumps({"compile_id": "comp-v1", "compiled_hashes": hashes_v1}),
+        encoding="utf-8",
+    )
+    (tier_dir / "editpredict_dataset.jsonl").write_text('{"reaction_id":"r1"}\n', encoding="utf-8")
+    (tier_dir / "summary.json").write_text(
+        json.dumps({"tier": "cross-verified", "samples": 1, "compile_id": "comp-v1", "compiled_hashes": hashes_v1}),
+        encoding="utf-8",
+    )
+
+    # Matching compilation version & hashes -> visible and downloadable.
+    assert "cross-verified" in wb.exports(v2_root)
+    name, payload = wb.download(jid, "cross-verified", "dataset_jsonl")
+    assert name == "editpredict_dataset.jsonl" and b"r1" in payload
+
+    # Failure scenario 1: annotations.jsonl overwritten with structure_conflict, state.json write failed.
+    (v2_root / "annotations.jsonl").write_text('{"reaction_id":"r1","structure_status":"structure_conflict"}\n', encoding="utf-8")
+    assert wb.exports(v2_root) == {}
+    with pytest.raises(KeyError):
+        wb.download(jid, "cross-verified", "dataset_jsonl")
+
+    # Failure scenario 2: state.json updated to comp-v2 with new hashes, but invalidate() failed to delete old summary.json.
+    hashes_v2 = {name: layout.sha(v2_root / name) for name in ("chemir.jsonl", "annotations.jsonl")}
+    (v2_root / "state.json").write_text(
+        json.dumps({"compile_id": "comp-v2", "compiled_hashes": hashes_v2}),
+        encoding="utf-8",
+    )
+    assert wb.exports(v2_root) == {}
+    with pytest.raises(KeyError):
+        wb.download(jid, "cross-verified", "dataset_jsonl")

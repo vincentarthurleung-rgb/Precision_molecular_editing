@@ -6,6 +6,7 @@ import hashlib
 from io import BytesIO
 import json
 from pathlib import Path
+import uuid
 
 from .._vendor.io import atomic_write_json, atomic_write_jsonl
 from ..chemistry_ml.annotate import annotate, outcome
@@ -199,6 +200,7 @@ def compile_state(state, root, mapper):
     atomic_write_jsonl(root/"chemir.jsonl", records)
     atomic_write_jsonl(root/"annotations.jsonl", rows)
     state["compiled_hashes"] = {name: layout.sha(root/name) for name in ("chemir.jsonl", "annotations.jsonl")}
+    state["compile_id"] = uuid.uuid4().hex
     atomic_write_json(root/"state.json", state)
     for tier in ("cross-verified", "human-reviewed"):
         invalidate(root/tier)
@@ -350,7 +352,7 @@ def resolve(root, conflict_id, action, smiles=None, note="", mapper=None):
                     for tier in existing_tiers:
                         tier_cfg = tier_exports.get(tier)
                         if tier_cfg is not None:
-                            export(root, tier_cfg, papers, tier)
+                            export(root, {**tier_cfg, "compile_id": state["compile_id"]}, papers, tier)
                     return result
             raise ValueError("该分歧不存在或已经处理")
     except BlockingIOError as exc:
@@ -387,7 +389,8 @@ def run(cfg, command, tier="cross-verified", *, model=None, ocr=None, mapper=Non
                 if any(layout.sha(root/name) != state["compiled_hashes"][name]
                        for name in ("chemir.jsonl", "annotations.jsonl")):
                     raise ValueError("导出输入已变化，请重新编译")
-                result = export(root, cfg, papers, tier)
+                export_cfg = {**cfg, "compile_id": state.get("compile_id")} if state.get("compile_id") else cfg
+                result = export(root, export_cfg, papers, tier)
                 saved_export = export_settings(cfg)
                 state["export"] = saved_export
                 state.setdefault("exports_by_tier", {})[tier] = saved_export
