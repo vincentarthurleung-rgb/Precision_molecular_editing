@@ -111,11 +111,25 @@ def evaluate(assets, profile, root, agent):
     if profile["require_concrete_yield"] and not checks["yield_signal_hits"]:
         return route("post_rejected", "no_concrete_yield_reported", "未检出有反应语境的具体数值产率")
     try:
-        result = semantic(agent, "post", profile, samples, POST,
-                          "Assess whether the MAIN reaction is the targeted skeletal edit, not peripheral decoration. "
-                          "Verify actual experimental conditions and yield from the sampled text only. "
-                          "Separate verbatim core section headings from precursor preparation, downstream derivatives, "
-                          "mechanism and spectra. Reject clear mismatches or computation-only studies. Use borderline if uncertain.")
+        if profile.get("target_domain") == "peripheral_molecular_editing":
+            schema = {**POST, "peripheral_editing_match": {"enum": ["exact", "possible", "none"]}}
+            prompt = (
+                "Assess whether the MAIN reaction is the targeted PERIPHERAL molecular edit "
+                "(late-stage site-selective peripheral modification preserving the core skeleton), not skeletal core remodeling. "
+                "Set peripheral_editing_match='exact' only when the main reaction matches the targeted peripheral edit. "
+                "Verify actual experimental conditions and yield from the sampled text only. "
+                "Separate verbatim core section headings from precursor preparation, downstream derivatives, "
+                "mechanism and spectra. Reject clear mismatches or computation-only studies. Use borderline if uncertain."
+            )
+        else:
+            schema = POST
+            prompt = (
+                "Assess whether the MAIN reaction is the targeted skeletal edit, not peripheral decoration. "
+                "Verify actual experimental conditions and yield from the sampled text only. "
+                "Separate verbatim core section headings from precursor preparation, downstream derivatives, "
+                "mechanism and spectra. Reject clear mismatches or computation-only studies. Use borderline if uncertain."
+            )
+        result = semantic(agent, "post", profile, samples, schema, prompt)
     except WaitingModel as exc:
         return route("post_borderline", "model_disabled", str(exc))
     except (jsonschema.ValidationError, KeyError):

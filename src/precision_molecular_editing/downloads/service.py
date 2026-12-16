@@ -198,24 +198,52 @@ class Service:
                 con.execute("UPDATE papers SET selected=1,status=CASE WHEN status='candidate' THEN 'queued' ELSE status END WHERE id=?", (pid,))
         self.store.update_job(jid, "queued")
 
-    def clear_jobs(self):
+    def clear_jobs(self, *, include_extracted: bool = False):
         import shutil
-        removed = len(self.store.query("SELECT id FROM jobs"))
-        with self.store.connect() as con:
-            con.execute("DELETE FROM events")
-            con.execute("DELETE FROM assets")
-            con.execute("DELETE FROM papers")
-            con.execute("DELETE FROM jobs")
         jobs_dir = (self.store.root / "jobs").resolve()
         root_resolved = self.store.root.resolve()
+        all_jids = [r["id"] for r in self.store.query("SELECT id FROM jobs")]
+        target_jids = []
+        skipped_extracted = 0
+        for jid in all_jids:
+            v2_dir = jobs_dir / jid / "extraction_v2"
+            if not include_extracted and v2_dir.exists():
+                skipped_extracted += 1
+                continue
+            target_jids.append(jid)
+        if not target_jids:
+            return {"removed_jobs": 0, "skipped_extracted": skipped_extracted, "cleanup_errors": []}
+        placeholders = ",".join("?" for _ in target_jids)
+        with self.store.connect() as con:
+            con.execute(
+                f"DELETE FROM triage_decisions WHERE paper_id IN (SELECT id FROM papers WHERE job_id IN ({placeholders}))",
+                target_jids,
+            )
+            con.execute(f"DELETE FROM events WHERE job_id IN ({placeholders})", target_jids)
+            con.execute(
+                f"DELETE FROM assets WHERE paper_id IN (SELECT id FROM papers WHERE job_id IN ({placeholders}))",
+                target_jids,
+            )
+            con.execute(f"DELETE FROM papers WHERE job_id IN ({placeholders})", target_jids)
+            con.execute(f"DELETE FROM jobs WHERE id IN ({placeholders})", target_jids)
+        cleanup_errors = []
         if jobs_dir.is_dir() and jobs_dir.is_relative_to(root_resolved):
-            for child in list(jobs_dir.iterdir()):
-                if child.resolve().is_relative_to(jobs_dir):
+            for jid in target_jids:
+                child = (jobs_dir / jid).resolve()
+                if not child.is_relative_to(jobs_dir) or not child.exists():
+                    continue
+                try:
                     if child.is_dir():
-                        shutil.rmtree(child, ignore_errors=True)
+                        shutil.rmtree(child)
                     else:
-                        child.unlink(missing_ok=True)
-        return removed
+                        child.unlink()
+                except OSError as exc:
+                    cleanup_errors.append(f"{jid}: {exc}")
+        return {
+            "removed_jobs": len(target_jids),
+            "skipped_extracted": skipped_extracted,
+            "cleanup_errors": cleanup_errors,
+        }
 
     def run(self, jid):
         from .. import updater

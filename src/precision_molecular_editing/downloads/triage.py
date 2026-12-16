@@ -166,10 +166,18 @@ def quoted(result, text):
     return bool(result["evidence_quotes"]) and all(normalize(q) and normalize(q) in source for q in result["evidence_quotes"])
 
 
+def is_peripheral_profile(profile):
+    return (profile or {}).get("target_domain") == "peripheral_molecular_editing"
+
+
 def target_match(result, profile):
     edits = profile["target_bond_edits"]
-    if result["skeletal_editing_match"] != "exact":
-        return False
+    if is_peripheral_profile(profile):
+        if result.get("peripheral_editing_match") != "exact":
+            return False
+    else:
+        if result.get("skeletal_editing_match") != "exact":
+            return False
     if not edits:
         return True
     observed = result.get("bond_edit_types") or []
@@ -198,9 +206,22 @@ def screen(agent, paper, profile):
     sample = {"work_key": paper["work_key"][:500], "doi": data.get("doi"), "title": (data.get("title") or "")[:1000],
               "abstract": data["abstract"][:6000], "venue": (data.get("venue") or "")[:300]}
     try:
-        result = semantic(agent, "pre", profile, sample, PRE,
-                          "Screen title and abstract for primary experimental skeletal editing of the target bonds. "
-                          "Reject reviews, patents, computation-only or off-target work. If uncertain use borderline.")
+        if is_peripheral_profile(profile):
+            schema = {**PRE, "peripheral_editing_match": {"enum": ["exact", "possible", "none"]}}
+            prompt = (
+                "Screen title and abstract for primary experimental PERIPHERAL molecular editing "
+                "(late-stage site-selective peripheral modification preserving the core skeleton) of the target bonds. "
+                "Set peripheral_editing_match='exact' only when the main reaction is targeted peripheral editing "
+                "(set skeletal_editing_match='none' when it is not skeletal core remodeling). "
+                "Reject reviews, patents, computation-only or off-target work. If uncertain use borderline."
+            )
+        else:
+            schema = PRE
+            prompt = (
+                "Screen title and abstract for primary experimental skeletal editing of the target bonds. "
+                "Reject reviews, patents, computation-only or off-target work. If uncertain use borderline."
+            )
+        result = semantic(agent, "pre", profile, sample, schema, prompt)
         return guard_triage_result(result, sample, profile)
     except WaitingModel as exc:
         return decision("pre_borderline", "model_disabled", str(exc))

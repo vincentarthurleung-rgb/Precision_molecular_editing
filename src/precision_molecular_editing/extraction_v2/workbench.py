@@ -362,8 +362,11 @@ class V2WorkbenchService:
             committed = committed_by_tier.get(tier)
             if not isinstance(committed, dict) or not committed.get("export_id"):
                 continue
-            summary = read(safe_file(root, tier, "summary.json"))
-            if not summary:
+            try:
+                summary = read(safe_file(root, tier, "summary.json"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(summary, dict) or not summary:
                 continue
             # 3. Verify compilation version, input hashes, and committed export transaction ID.
             if summary.get("compiled_hashes") != expected_hashes:
@@ -373,6 +376,26 @@ class V2WorkbenchService:
             if summary.get("export_id") != committed.get("export_id"):
                 continue
             if "allowed_primary_classes" in committed and summary.get("allowed_primary_classes") != committed.get("allowed_primary_classes"):
+                continue
+
+            # 3b. Verify human review inputs (human_excluded.jsonl for both tiers; reviewed_records.jsonl for human-reviewed).
+            review_inputs = summary.get("review_inputs")
+            if isinstance(review_inputs, dict):
+                def _fp(path: Path):
+                    if path.is_file():
+                        return {"exists": True, "sha256": layout.sha(path), "size": path.stat().st_size}
+                    return {"exists": False, "sha256": None, "size": 0}
+                exp_excl = review_inputs.get("human_excluded")
+                if not isinstance(exp_excl, dict) or _fp(root / "human_excluded.jsonl") != exp_excl:
+                    continue
+                if tier == "human-reviewed":
+                    exp_rev = review_inputs.get("reviewed_records")
+                    if not isinstance(exp_rev, dict) or not exp_rev.get("path"):
+                        continue
+                    live_rev = _fp(Path(exp_rev["path"]))
+                    if any(live_rev[k] != exp_rev.get(k) for k in ("exists", "sha256", "size")):
+                        continue
+            elif tier == "human-reviewed" or (root / "human_excluded.jsonl").is_file():
                 continue
 
             # 4. Verify every exported artifact against recorded SHA256, size, and sample count.

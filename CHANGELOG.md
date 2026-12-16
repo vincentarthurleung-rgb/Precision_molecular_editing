@@ -2,6 +2,18 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.15] - 2026-12-16
+
+### 外周编辑两级筛选、审阅依据校验、清空任务保护与单档容错修复（Fixed）
+- **打通外周精准编辑两级筛选逻辑**：`downloads/triage.py` 与 `eligibility/gate.py` 根据 `target_domain == "peripheral_molecular_editing"` 自动切换外周精准编辑提示词、`peripheral_editing_match` 结构化字段与 `target_match()` 判定规则，杜绝“选外周编辑却按骨架编辑标准审核”的错配；前端手动修改高级设置目标键时同步更新胶囊选中态。
+- **导出摘要绑定并校验人工审阅输入文件**：`export_editpredict.py` 将 `human_excluded.jsonl`（两档）与 `reviewed_records.jsonl`（人工审核档）的存在性、SHA256 与大小写入 `summary.json["review_inputs"]`；`workbench.exports()` 与 `download()` 实时核对，审阅依据缺失或变更时立即失效并返回 HTTP `404`。
+- **修复「清空历史任务」外键报错、跨进程互斥与提取资料保护**：
+  - `updater.py` 新增独占维护锁 `maintenance_lock()`（`LOCK_EX`），与外部 CLI 提取/下载、更新及重启严格双向互斥（冲突返回 HTTP `409`）。
+  - `service.clear_jobs()` 按外键依赖顺序先删 `triage_decisions` 再删 `events` / `assets` / `papers` / `jobs`，彻底修复含筛选记录时清空报 HTTP `500` 的问题；默认自动保护已含 `extraction_v2` 提取/审阅/导出数据的任务并仅按已登记任务 ID 精准清理目录，同时保留全部批量上限放开配置。
+- **隔离单档损坏 `summary.json`**：`workbench.exports()` 逐档捕获 `summary.json` 读取与 JSON 解析异常，一档摘要损坏不再影响另一档展示与下载。
+
+---
+
 ## [0.3.14] - 2026-12-16
 
 ### 放开批量上限、漏斗统计与一键清空历史任务（Improved）

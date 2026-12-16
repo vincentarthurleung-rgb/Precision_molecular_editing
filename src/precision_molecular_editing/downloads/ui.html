@@ -557,6 +557,12 @@ $('#clear-topic').onclick=()=>{
  saveDiscoveryDefaults(true);
  $('#topic').focus();
 };
+$('#bonds').addEventListener('input',()=>{
+ const entered=$('#bonds').value.split(/[,，]/).map(x=>x.trim().toUpperCase()).filter(Boolean);
+ selectedOptionIds=activeScopeOptions().filter(o=>entered.includes(o.bond.toUpperCase())).map(o=>o.id);
+ document.querySelectorAll('#edit-bond-pills [data-opt]').forEach(b=>b.classList.toggle('active',selectedOptionIds.includes(b.dataset.opt)));
+ saveDiscoveryDefaults(true);
+});
 $('#save-topic-defaults').onclick=()=>saveDiscoveryDefaults(false);
 $('#reset-topic-defaults').onclick=()=>{try{localStorage.removeItem(DISCOVERY_DEFAULTS_KEY)}catch{};loadDiscoveryDefaults();toast('已恢复默认研究方向与筛选规则')};
 
@@ -690,14 +696,15 @@ async function refreshJobs(){
 }
 $('#refresh').onclick=refreshJobs;
 $('#clear-jobs').onclick=safely(async()=>{
- if(!confirm('确定清空所有历史下载任务与候选名单吗？\n（已保存的模型配置、密钥与机构图书馆账号不会受影响）'))return;
+ if(!confirm('确定清空未进入 V2 提取的历史下载任务与候选名单吗？\n（已有 V2 提取/审阅/导出数据的任务、模型配置与机构图书馆账号均会自动保留）'))return;
  $('#clear-jobs').disabled=true;
  try{
   const r=await api('/api/jobs/clear',{method:'POST'});
   closeJobDetail();
   await refreshJobs();
   if(typeof overview==='function')await overview();
-  toast(`已清空 ${r.removed_jobs||0} 条历史任务，现在可以干净启动新批次`);
+  const extra=r.skipped_extracted?`（已自动保护并保留 ${r.skipped_extracted} 条含提取数据的任务）`:'';
+  toast(`已清空 ${r.removed_jobs||0} 条历史任务${extra}`);
  }finally{$('#clear-jobs').disabled=false}
 });
 const ATTENTION_PAPER_STATUSES=new Set(['failed','partial','waiting_model','unavailable','blocked','needs_review','budget_stopped','batch_limit','gate_pending']);

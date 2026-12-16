@@ -173,6 +173,30 @@ def operation_lock(root: Path | None = None):
 
 
 @contextmanager
+def maintenance_lock(root: Path | None = None):
+    """Hold exclusive project-level lock for destructive/maintenance operations (e.g., clearing history).
+
+    Mutually exclusive with all CLI/web operations (LOCK_SH), updates (LOCK_EX), and restarts.
+    """
+    resolved = str(Path(root or PROJECT).resolve())
+    lock_path = _lock_path(Path(resolved))
+    with lock_path.open("a+") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise UpdateBlockedError("当前有正在运行的更新、下载或独立 CLI 提取任务，请等待完成后再清空") from exc
+        try:
+            with _LIFECYCLE_LOCK:
+                if resolved in _ACTIVE_UPDATE_ROOTS:
+                    raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再清空")
+                if resolved in _RESTARTING_ROOTS:
+                    raise UpdateBlockedError("系统正在重启，请等待重启完成后再清空")
+                yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+@contextmanager
 def _update_lock(root: Path, *, service=None, workbench=None):
     resolved = str(Path(root).resolve())
     lock_path = _lock_path(Path(resolved))

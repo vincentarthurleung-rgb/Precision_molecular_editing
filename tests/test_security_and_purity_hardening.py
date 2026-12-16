@@ -1064,18 +1064,164 @@ def test_clear_jobs_endpoint_and_raised_batch_limits(tmp_path, monkeypatch):
 
     app = create_app(cfg_path)
     client = TestClient(app)
-    jid = app.state.service.create(inputs=["10.1038/s41467-025-62547-7"], mode="papers")
-    job_dir = app.state.service.store.root / "jobs" / jid
-    job_dir.mkdir(parents=True, exist_ok=True)
-    (job_dir / "marker.txt").write_text("old", encoding="utf-8")
+    jid1 = app.state.service.create(inputs=["10.1038/s41467-025-62547-7"], mode="papers")
+    jid2 = app.state.service.create(inputs=["10.1038/s41467-025-99999-9"], mode="papers")
 
-    # Blocked with 409 during active update lock.
-    with updater._update_lock(tmp_path):
+    # Write a real triage_decisions row on jid1 to verify FK-safe deletion order (no HTTP 500).
+    paper1 = app.state.service.store.papers(jid1)[0]
+    app.state.service.store.decide(paper1, {"status": "pre_rejected", "code": "reject_review", "reason": "review"}, selected=False, status="complete")
+
+    job1_dir = app.state.service.store.root / "jobs" / jid1
+    job1_dir.mkdir(parents=True, exist_ok=True)
+    (job1_dir / "marker.txt").write_text("old", encoding="utf-8")
+
+    # Mark jid2 as already having V2 extraction artifacts -> must be protected by default clear.
+    job2_v2 = app.state.service.store.root / "jobs" / jid2 / "extraction_v2"
+    job2_v2.mkdir(parents=True, exist_ok=True)
+
+    # Blocked with 409 when an external CLI/worker holds shared operation_lock (LOCK_SH).
+    with updater.operation_lock(tmp_path):
         assert client.post("/api/jobs/clear").status_code == 409
+    assert len(client.get("/api/jobs").json()) == 2
 
-    # Clears jobs, papers, and job directory cleanly when idle.
+    # Clears jid1 (including triage_decisions) while protecting jid2 with V2 artifacts.
     resp = client.post("/api/jobs/clear")
     assert resp.status_code == 200
-    assert resp.json() == {"cleared": True, "removed_jobs": 1}
-    assert client.get("/api/jobs").json() == []
-    assert not job_dir.exists()
+    body = resp.json()
+    assert body["cleared"] is True
+    assert body["removed_jobs"] == 1
+    assert body["skipped_extracted"] == 1
+    assert [j["id"] for j in client.get("/api/jobs").json()] == [jid2]
+    assert not job1_dir.exists()
+    assert job2_v2.exists()
+
+
+def test_peripheral_profile_target_match_distinguishes_skeletal_from_peripheral():
+    periph_profile = {"target_domain": "peripheral_molecular_editing", "target_bond_edits": ["C-O"]}
+    skel_profile = {"target_domain": "molecular_skeletal_editing", "target_bond_edits": ["C-O"]}
+
+    skeletal_only = {"skeletal_editing_match": "exact", "bond_edit_types": ["C-O"]}
+    peripheral_exact = {"skeletal_editing_match": "none", "peripheral_editing_match": "exact", "bond_edit_types": ["C-O"]}
+
+    assert triage.target_match(skeletal_only, skel_profile) is True
+    assert triage.target_match(skeletal_only, periph_profile) is False
+    assert triage.target_match(peripheral_exact, periph_profile) is True
+    assert triage.target_match(peripheral_exact, skel_profile) is False
+
+
+def test_review_inputs_verification_and_corrupted_summary_isolation(tmp_path, monkeypatch):
+    from precision_molecular_editing.extraction_v2 import layout
+    from precision_molecular_editing.sources import digest
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env"}', encoding="utf-8")
+
+    app = create_app(cfg_path)
+    jid = app.state.service.create(inputs=["10.1038/s41467-025-62547-7"], mode="papers")
+    wb = app.state.workbench
+    v2_root = wb.root(jid)
+    (v2_root / "cross-verified").mkdir(parents=True, exist_ok=True)
+    (v2_root / "human-reviewed").mkdir(parents=True, exist_ok=True)
+
+    pdf_path = v2_root.parent / "paper.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%ok\n")
+    pdf_sha = layout.sha(pdf_path)
+    triage_rep = {"status": "eligible_for_extraction", "asset_hashes": {"a1": pdf_sha}}
+    papers = [
+        {
+            "id": "p1",
+            "doi": "10.1038/s41467-025-62547-7",
+            "triage_report": triage_rep,
+            "data": {"doi": "10.1038/s41467-025-62547-7", "triage": triage_rep},
+            "assets": [
+                {
+                    "id": "a1",
+                    "role": "paper",
+                    "path": str(pdf_path),
+                    "sha256": pdf_sha,
+                    "data": {"identity": {"status": "verified"}, "content_type": "application/pdf"},
+                }
+            ],
+        }
+    ]
+    manifest_path = v2_root.parent / "eligible-manifest.json"
+    manifest_path.write_text(
+        json.dumps({"schema": "pme.acquisition.v1", "job_id": jid, "triage_report": {"profile": {"enabled": True}}, "papers": papers}),
+        encoding="utf-8",
+    )
+    (v2_root / "chemir.jsonl").write_text('{"reaction_id":"r1"}\n', encoding="utf-8")
+    (v2_root / "annotations.jsonl").write_text('{"reaction_id":"r1"}\n', encoding="utf-8")
+    rev_path = (v2_root / "reviewed_records.jsonl").resolve()
+    rev_bytes = b'{"reaction_id":"r1","curation_status":"reviewed"}\n'
+    rev_path.write_bytes(rev_bytes)
+    hashes = {name: layout.sha(v2_root / name) for name in ("chemir.jsonl", "annotations.jsonl")}
+
+    state = {
+        "manifest_hash": digest(layout.manifest_papers(manifest_path)),
+        "compile_id": "c1",
+        "compiled_hashes": hashes,
+        "exports_by_tier": {
+            "cross-verified": {"export_id": "e-cv", "allowed_primary_classes": ["skeletal_editing"]},
+            "human-reviewed": {"export_id": "e-hr", "allowed_primary_classes": ["skeletal_editing"]},
+        },
+    }
+    (v2_root / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    for tier, exp_id in (("cross-verified", "e-cv"), ("human-reviewed", "e-hr")):
+        td = v2_root / tier
+        (td / "editpredict_dataset.jsonl").write_bytes(b'{"reaction_id":"r1"}\n')
+        (td / "excluded.jsonl").write_bytes(b"")
+        art = {
+            "editpredict_dataset.jsonl": {"sha256": layout.sha(td / "editpredict_dataset.jsonl"), "size": 21},
+            "excluded.jsonl": {"sha256": layout.sha(td / "excluded.jsonl"), "size": 0},
+        }
+        review_inputs = {"human_excluded": {"exists": False, "sha256": None, "size": 0}}
+        if tier == "human-reviewed":
+            review_inputs["reviewed_records"] = {
+                "exists": True,
+                "sha256": layout.sha(rev_path),
+                "size": len(rev_bytes),
+                "path": str(rev_path),
+            }
+        (td / "summary.json").write_text(
+            json.dumps(
+                {
+                    "tier": tier,
+                    "samples": 1,
+                    "allowed_primary_classes": ["skeletal_editing"],
+                    "compile_id": "c1",
+                    "compiled_hashes": hashes,
+                    "export_id": exp_id,
+                    "artifact_hashes": art,
+                    "review_inputs": review_inputs,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    assert set(wb.exports(v2_root)) == {"cross-verified", "human-reviewed"}
+
+    # Deleting reviewed_records.jsonl invalidates human-reviewed ONLY; cross-verified remains valid.
+    rev_path.unlink()
+    assert set(wb.exports(v2_root)) == {"cross-verified"}
+    with pytest.raises(KeyError):
+        wb.download(jid, "human-reviewed", "dataset_jsonl")
+    rev_path.write_bytes(rev_bytes)
+    assert set(wb.exports(v2_root)) == {"cross-verified", "human-reviewed"}
+
+    # Adding human_excluded.jsonl invalidates BOTH tiers.
+    (v2_root / "human_excluded.jsonl").write_text('{"reaction_id":"r1"}\n', encoding="utf-8")
+    assert wb.exports(v2_root) == {}
+    (v2_root / "human_excluded.jsonl").unlink()
+    assert set(wb.exports(v2_root)) == {"cross-verified", "human-reviewed"}
+
+    # Truncating/corrupting cross-verified/summary.json hides ONLY cross-verified; human-reviewed stays downloadable.
+    (v2_root / "cross-verified" / "summary.json").write_text("{corrupted", encoding="utf-8")
+    assert set(wb.exports(v2_root)) == {"human-reviewed"}
+    name, payload = wb.download(jid, "human-reviewed", "dataset_jsonl")
+    assert name == "editpredict_dataset.jsonl" and b"r1" in payload

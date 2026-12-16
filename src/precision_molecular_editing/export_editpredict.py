@@ -202,11 +202,23 @@ def export(root, cfg, papers, tier="cross-verified"):
         if artifact_path.is_file():
             raw = artifact_path.read_bytes()
             artifact_hashes[rel] = {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
+    def _file_fp(path: Path):
+        if path.is_file():
+            raw = path.read_bytes()
+            return {"exists": True, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
+        return {"exists": False, "sha256": None, "size": 0}
+
+    review_inputs = {"human_excluded": _file_fp(root / "human_excluded.jsonl")}
+    if tier == "human-reviewed":
+        rec_path = Path(cfg.get("reviewed_records") or root / "reviewed_records.jsonl").resolve()
+        review_inputs["reviewed_records"] = {**_file_fp(rec_path), "path": str(rec_path)}
+
     summary = {"tier": tier, "samples": len(accepted), "excluded": len(exclusions), "output": str(folder),
                "allowed_primary_classes": [] if allowed_classes is None else list(allowed_classes),
                "compiled_hashes": compiled_hashes,
                "export_id": export_id,
                "artifact_hashes": artifact_hashes,
+               "review_inputs": review_inputs,
                "splits": {name: sum(r["split"] == name for r in accepted) for name in ("train", "val", "test")}}
     if compile_id:
         summary["compile_id"] = compile_id
