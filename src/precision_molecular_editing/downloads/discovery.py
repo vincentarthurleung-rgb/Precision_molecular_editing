@@ -251,12 +251,16 @@ def scholar(browser, query, limit):
 
 def discover(query, limit, net, browser, event, checkpoint):
     q = quote(query, safe="")
+    oa_limit = min(limit, 200)
+    cr_limit = min(limit, 1000)
+    epmc_limit = min(limit, 1000)
+    s2_limit = min(limit, 100)
     endpoints = [
-        ("openalex", f"https://api.openalex.org/works?search={q}&per_page={limit}", lambda d: d["results"]),
-        ("crossref", f"https://api.crossref.org/works?query.bibliographic={q}&filter=type:journal-article&rows={limit}", lambda d: d["message"]["items"]),
-        ("europepmc", f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={q}&format=json&resultType=core&pageSize={limit}",
+        ("openalex", f"https://api.openalex.org/works?search={q}&per_page={oa_limit}", lambda d: d["results"]),
+        ("crossref", f"https://api.crossref.org/works?query.bibliographic={q}&filter=type:journal-article&rows={cr_limit}", lambda d: d["message"]["items"]),
+        ("europepmc", f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={q}&format=json&resultType=core&pageSize={epmc_limit}",
          lambda d: d["resultList"]["result"]),
-        ("semanticscholar", f"https://api.semanticscholar.org/graph/v1/paper/search?query={q}&limit={limit}&fields=title,abstract,year,venue,authors,externalIds,openAccessPdf,url,publicationTypes",
+        ("semanticscholar", f"https://api.semanticscholar.org/graph/v1/paper/search?query={q}&limit={s2_limit}&fields=title,abstract,year,venue,authors,externalIds,openAccessPdf,url,publicationTypes",
          lambda d: d.get("data") or []),
     ]
     groups = []

@@ -1047,3 +1047,35 @@ def test_stale_export_hidden_and_download_blocked_after_failed_recompile_or_inva
     assert wb.exports(v2_root) == {}
     with pytest.raises(KeyError):
         wb.download(jid, "cross-verified", "dataset_jsonl")
+
+
+def test_clear_jobs_endpoint_and_raised_batch_limits(tmp_path, monkeypatch):
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env"}', encoding="utf-8")
+
+    # Raised limits validate cleanly.
+    validated = dl_config.validate({"max_papers": 500, "max_results": 500, "max_calls": 10000, "max_total_tokens": 100000000})
+    assert validated["max_papers"] == 500 and validated["max_results"] == 500
+
+    app = create_app(cfg_path)
+    client = TestClient(app)
+    jid = app.state.service.create(inputs=["10.1038/s41467-025-62547-7"], mode="papers")
+    job_dir = app.state.service.store.root / "jobs" / jid
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "marker.txt").write_text("old", encoding="utf-8")
+
+    # Blocked with 409 during active update lock.
+    with updater._update_lock(tmp_path):
+        assert client.post("/api/jobs/clear").status_code == 409
+
+    # Clears jobs, papers, and job directory cleanly when idle.
+    resp = client.post("/api/jobs/clear")
+    assert resp.status_code == 200
+    assert resp.json() == {"cleared": True, "removed_jobs": 1}
+    assert client.get("/api/jobs").json() == []
+    assert not job_dir.exists()

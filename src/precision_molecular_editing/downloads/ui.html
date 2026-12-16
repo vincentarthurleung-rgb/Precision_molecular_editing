@@ -80,7 +80,7 @@
  <div id="jobs-list-pane">
   <div id="stats" class="stats"></div>
   <div class="card">
-   <div class="actions" style="justify-content:space-between;margin-bottom:14px"><h2 style="margin:0">下载任务</h2><button id="refresh">刷新</button></div>
+   <div class="actions" style="justify-content:space-between;margin-bottom:14px"><h2 style="margin:0">下载任务</h2><div class="actions"><button id="clear-jobs" class="plain">清空历史任务</button><button id="refresh">刷新</button></div></div>
    <div id="job-list"></div>
   </div>
  </div>
@@ -351,11 +351,11 @@
      </div>
      <div class="cfg-item">
       <label for="max-papers">每批论文下载上限</label>
-      <input type="number" id="max-papers" min="1" max="100">
+      <input type="number" id="max-papers" min="1" max="10000">
      </div>
      <div class="cfg-item">
       <label for="max-results">单次检索候选上限</label>
-      <input type="number" id="max-results" min="1" max="100">
+      <input type="number" id="max-results" min="1" max="5000">
      </div>
     </div>
    </div>
@@ -689,6 +689,17 @@ async function refreshJobs(){
  }catch(e){toast(e.message)}
 }
 $('#refresh').onclick=refreshJobs;
+$('#clear-jobs').onclick=safely(async()=>{
+ if(!confirm('确定清空所有历史下载任务与候选名单吗？\n（已保存的模型配置、密钥与机构图书馆账号不会受影响）'))return;
+ $('#clear-jobs').disabled=true;
+ try{
+  const r=await api('/api/jobs/clear',{method:'POST'});
+  closeJobDetail();
+  await refreshJobs();
+  if(typeof overview==='function')await overview();
+  toast(`已清空 ${r.removed_jobs||0} 条历史任务，现在可以干净启动新批次`);
+ }finally{$('#clear-jobs').disabled=false}
+});
 const ATTENTION_PAPER_STATUSES=new Set(['failed','partial','waiting_model','unavailable','blocked','needs_review','budget_stopped','batch_limit','gate_pending']);
 function paperDeferredByBatch(p,job){
  if(!job||job.status!=='batch_limit'||!p.selected)return false;
@@ -828,10 +839,10 @@ async function showJob(id){
     </div>
    </div>
    <div class="job-kpi">
-    <div><span>候选论文总数</span><b>${nums(ps.length)}</b></div>
-    <div><span>需人工审核 / 处理</span><b>${nums(counts.action)}</b></div>
-    <div><span>正文已核对 / 通过门禁</span><b>${nums(ps.filter(p=>p.data.paper_status==='verified').length)} / ${nums(eligibleCount)}</b></div>
-    <div><span>已自动拦截 / 去重</span><b>${nums(counts.rejected)}</b></div>
+    <div><span>检索候选总数</span><b>${nums(ps.length)}</b></div>
+    <div><span>通过门禁（可提取）</span><b>${nums(eligibleCount)}</b><small class="hint" style="margin:2px 0 0">正文已核对 ${nums(ps.filter(p=>p.data.paper_status==='verified').length)} 篇</small></div>
+    <div><span>需人工审核 / 处理</span><b>${nums(counts.action)}</b><small class="hint" style="margin:2px 0 0">边界待确认 ${nums(ps.filter(p=>['pre_borderline','post_borderline'].includes(p.data.triage?.status||'')).length)} 篇</small></div>
+    <div><span>直接拦截 / 剔除（Pass）</span><b>${nums(counts.rejected)}</b><small class="hint" style="margin:2px 0 0">综述 / 专利 / 非目标 / 去重</small></div>
    </div>
    ${buildDiagnostics(d)}
   </div>

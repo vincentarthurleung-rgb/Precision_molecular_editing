@@ -198,6 +198,25 @@ class Service:
                 con.execute("UPDATE papers SET selected=1,status=CASE WHEN status='candidate' THEN 'queued' ELSE status END WHERE id=?", (pid,))
         self.store.update_job(jid, "queued")
 
+    def clear_jobs(self):
+        import shutil
+        removed = len(self.store.query("SELECT id FROM jobs"))
+        with self.store.connect() as con:
+            con.execute("DELETE FROM events")
+            con.execute("DELETE FROM assets")
+            con.execute("DELETE FROM papers")
+            con.execute("DELETE FROM jobs")
+        jobs_dir = (self.store.root / "jobs").resolve()
+        root_resolved = self.store.root.resolve()
+        if jobs_dir.is_dir() and jobs_dir.is_relative_to(root_resolved):
+            for child in list(jobs_dir.iterdir()):
+                if child.resolve().is_relative_to(jobs_dir):
+                    if child.is_dir():
+                        shutil.rmtree(child, ignore_errors=True)
+                    else:
+                        child.unlink(missing_ok=True)
+        return removed
+
     def run(self, jid):
         from .. import updater
         from . import config as dl_config

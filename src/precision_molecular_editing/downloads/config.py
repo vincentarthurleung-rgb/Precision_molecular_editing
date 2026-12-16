@@ -11,8 +11,8 @@ from .._vendor.client_factory import PROVIDER_PRESETS, resolve_effective_endpoin
 PROJECT = Path(os.environ.get("PME_PROJECT_ROOT", Path(__file__).resolve().parents[3])).resolve()
 DEFAULTS = {
     "root": "outputs/downloads", "env_file": ".env", "mode": "papers", "inputs": [],
-    "topic": "", "max_papers": 5, "max_results": 20, "max_calls": 10,
-    "max_total_tokens": 30000, "provider": "deepseek", "api_base": "",
+    "topic": "", "max_papers": 200, "max_results": 200, "max_calls": 5000,
+    "max_total_tokens": 50000000, "provider": "deepseek", "api_base": "",
     "model": "deepseek-flash", "max_output_tokens": 1200,
     "source_order": ["publisher", "scholar", "fallback"],
     "fallback_url": "https://sci-hub.st", "fallback_mirrors": [], "fallback_enabled": True,
@@ -86,8 +86,8 @@ def validate(data):
         cfg["api_base"] = ""
     if not isinstance(cfg["model"], str) or not cfg["model"].strip() or len(cfg["model"]) > 200:
         raise ValueError("模型名称不能为空，且不能超过200字符")
-    for k, hi in {"max_papers": 100, "max_results": 100, "max_calls": 1000,
-                  "max_total_tokens": 10000000, "max_output_tokens": 8000,
+    for k, hi in {"max_papers": 10000, "max_results": 5000, "max_calls": 1_000_000,
+                  "max_total_tokens": 10**10, "max_output_tokens": 32000,
                   "max_browser_steps": 100, "max_file_mb": 1000, "port": 65535,
                   "timeout_seconds": 120, "http_retries": 3}.items():
         if type(cfg[k]) is not int or not 1 <= cfg[k] <= hi:
