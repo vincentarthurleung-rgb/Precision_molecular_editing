@@ -268,6 +268,32 @@ class Service:
                 summary["removed_jobs"] += 1
         return summary
 
+    def delete_job(self, jid, *, include_extracted: bool = False):
+        import shutil
+        if not isinstance(jid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", jid):
+            raise ValueError("无效的任务 ID")
+        jobs_dir = self.store.root.resolve() / "jobs"
+        if jobs_dir.is_symlink():
+            raise ValueError("任务目录为符号链接，请先核对存储位置")
+        child = jobs_dir / jid
+        if child.is_symlink():
+            raise ValueError("任务目录为符号链接，已拒绝删除")
+        with self.store.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT id FROM jobs WHERE id=?", (jid,)).fetchone()
+            if not row:
+                raise KeyError("任务不存在")
+            if not include_extracted and (child / "extraction_v2").exists():
+                raise ValueError("该任务已包含 V2 提取/审阅/导出数据，如需强制删除请再次确认")
+            if child.exists():
+                shutil.rmtree(child)
+            con.execute("DELETE FROM triage_decisions WHERE paper_id IN (SELECT id FROM papers WHERE job_id=?)", (jid,))
+            con.execute("DELETE FROM events WHERE job_id=?", (jid,))
+            con.execute("DELETE FROM assets WHERE paper_id IN (SELECT id FROM papers WHERE job_id=?)", (jid,))
+            con.execute("DELETE FROM papers WHERE job_id=?", (jid,))
+            con.execute("DELETE FROM jobs WHERE id=?", (jid,))
+        return {"deleted": True, "id": jid}
+
     def run(self, jid):
         from .. import updater
         from . import config as dl_config

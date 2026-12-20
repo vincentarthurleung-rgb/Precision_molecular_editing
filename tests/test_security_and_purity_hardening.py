@@ -1347,3 +1347,53 @@ def test_unlimited_discovery_keeps_all_60_scholar_cards_and_store_avoids_n_plus_
     from pathlib import Path
     ui_html = (Path(dl_config.__file__).resolve().parent / "ui.html").read_text(encoding="utf-8")
     assert "function readNonEmptyInt(sel,label)" in ui_html
+
+
+def test_delete_single_job_endpoint_respects_locks_v2_protection_and_fk_order(tmp_path, monkeypatch):
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env"}', encoding="utf-8")
+
+    app = create_app(cfg_path)
+    client = TestClient(app)
+    jid1 = app.state.service.create(inputs=["10.1038/del-1"], mode="papers")
+    jid2 = app.state.service.create(inputs=["10.1038/del-2"], mode="papers")
+
+    # Add triage_decisions row + job dir on jid1.
+    p1 = app.state.service.store.papers(jid1)[0]
+    app.state.service.store.decide(p1, {"status": "pre_rejected", "code": "reject_review", "reason": "review"}, selected=False, status="complete")
+    j1_dir = app.state.service.store.root / "jobs" / jid1
+    j1_dir.mkdir(parents=True, exist_ok=True)
+    (j1_dir / "note.txt").write_text("tmp", encoding="utf-8")
+
+    # Add extraction_v2 on jid2.
+    j2_v2 = app.state.service.store.root / "jobs" / jid2 / "extraction_v2"
+    j2_v2.mkdir(parents=True, exist_ok=True)
+
+    # Blocked with 409 when CLI/update holds operation_lock.
+    with updater.operation_lock(tmp_path):
+        assert client.delete(f"/api/jobs/{jid1}").status_code == 409
+
+    # Blocked with 409 when job is running.
+    app.state.service.store.update_job(jid1, "running")
+    assert client.delete(f"/api/jobs/{jid1}").status_code == 409
+    app.state.service.store.update_job(jid1, "complete")
+
+    # Deleting jid1 succeeds and leaves jid2 untouched.
+    r1 = client.delete(f"/api/jobs/{jid1}")
+    assert r1.status_code == 200
+    assert r1.json() == {"deleted": True, "id": jid1}
+    assert not j1_dir.exists()
+    assert [j["id"] for j in client.get("/api/jobs").json()] == [jid2]
+    assert client.delete(f"/api/jobs/{jid1}").status_code == 404
+
+    # Deleting jid2 without include_extracted is refused (400), succeeds with include_extracted=true.
+    assert client.delete(f"/api/jobs/{jid2}").status_code == 400
+    r2 = client.delete(f"/api/jobs/{jid2}?include_extracted=true")
+    assert r2.status_code == 200
+    assert not j2_v2.exists()
+    assert client.get("/api/jobs").json() == []

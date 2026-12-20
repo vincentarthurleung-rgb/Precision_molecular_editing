@@ -441,6 +441,10 @@
 </div>
 </section>
 <div class="footnote">PRECISION MOLECULAR EDITING　 /　 本地科研工作台 · 来源可追溯</div></main><div id="toast" role="status"></div>
+<div id="job-ctx-menu" class="ctx-menu" role="menu" hidden>
+ <button type="button" id="ctx-open-job" role="menuitem">查看任务详情</button>
+ <button type="button" id="ctx-delete-job" class="danger" role="menuitem">删除此任务</button>
+</div>
 <script>
 let mode='papers',activeJob=null,currentView='new',settings={},polling=false;
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -716,11 +720,52 @@ async function refreshJobs(){
   $('#jobs-list-pane').hidden=false;$('#job-detail').hidden=true;
   let [jobs,ready]=await Promise.all([api('/api/jobs'),api('/api/v2/eligible-jobs')]);
   $('#stats').innerHTML=[['任务总数',jobs.length],['处理中',jobs.filter(j=>j.status==='running').length],['需要处理',jobs.filter(j=>!['running','queued','complete','cancelled'].includes(j.status)).length]].map(([label,n])=>`<div class="stat"><b>${n}</b><span>${label}</span></div>`).join('');
-  $('#job-list').innerHTML=jobs.length?`<table><thead><tr><th>任务</th><th>创建时间</th><th>状态</th><th></th></tr></thead><tbody>${jobs.map(j=>`<tr><td><a href="#" data-job="${j.id}"><strong>${j.id}</strong></a><small>${esc(j.topic||j.error||'')}</small></td><td>${esc(new Date(j.created_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))}</td><td>${badge(j.status)}${ready.some(x=>x.jid===j.id)?' <button class="plain" data-extract="'+esc(j.id)+'">清单就绪 → 提取</button>':''}</td><td style="text-align:right"><button data-job="${j.id}">查看详情 →</button></td></tr>`).join('')}</tbody></table>`:'<div class="empty">还没有任务。从论文清单或研究主题开始。</div>';
+  $('#job-list').innerHTML=jobs.length?`<table><thead><tr><th>任务</th><th>创建时间</th><th>状态</th><th></th></tr></thead><tbody>${jobs.map(j=>`<tr data-job-row="${esc(j.id)}" title="右键可删除此任务"><td><a href="#" data-job="${j.id}"><strong>${j.id}</strong></a><small>${esc(j.topic||j.error||'')}</small></td><td>${esc(new Date(j.created_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))}</td><td>${badge(j.status)}${ready.some(x=>x.jid===j.id)?' <button class="plain" data-extract="'+esc(j.id)+'">清单就绪 → 提取</button>':''}</td><td style="text-align:right"><button data-job="${j.id}">查看详情 →</button></td></tr>`).join('')}</tbody></table>`:'<div class="empty">还没有任务。从论文清单或研究主题开始。</div>';
   document.querySelectorAll('[data-job]').forEach(n=>n.onclick=safely(async e=>{e.preventDefault();await openJobDetail(n.dataset.job)}));
   document.querySelectorAll('[data-extract]').forEach(b=>b.onclick=()=>{batchId=b.dataset.extract;switchView('extract')});
+  document.querySelectorAll('#job-list tbody tr[data-job-row]').forEach(tr=>{
+   tr.oncontextmenu=e=>{
+    e.preventDefault();
+    ctxJobId=tr.dataset.jobRow;
+    const menu=$('#job-ctx-menu');
+    menu.hidden=false;
+    const mw=menu.offsetWidth||170,mh=menu.offsetHeight||90;
+    const x=Math.min(e.clientX,window.innerWidth-mw-10);
+    const y=Math.min(e.clientY,window.innerHeight-mh-10);
+    menu.style.left=Math.max(8,x)+'px';
+    menu.style.top=Math.max(8,y)+'px';
+   };
+  });
  }catch(e){toast(e.message)}
 }
+let ctxJobId=null;
+function hideJobCtxMenu(){ctxJobId=null;$('#job-ctx-menu').hidden=true}
+document.addEventListener('click',e=>{if(!e.target.closest('#job-ctx-menu'))hideJobCtxMenu()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')hideJobCtxMenu()});
+window.addEventListener('scroll',hideJobCtxMenu,true);
+$('#ctx-open-job').onclick=safely(async()=>{
+ const id=ctxJobId;hideJobCtxMenu();
+ if(id)await openJobDetail(id);
+});
+$('#ctx-delete-job').onclick=safely(async()=>{
+ const id=ctxJobId;hideJobCtxMenu();
+ if(!id)return;
+ if(!confirm(`确定删除任务 ${id} 吗？`))return;
+ try{
+  await api(`/api/jobs/${encodeURIComponent(id)}`,{method:'DELETE'});
+ }catch(err){
+  if(String(err.message||'').includes('V2 提取')){
+   if(!confirm(`任务 ${id} 包含 V2 提取/审阅/导出数据。\n确定要连同提取结果一起永久删除吗？`))return;
+   await api(`/api/jobs/${encodeURIComponent(id)}?include_extracted=true`,{method:'DELETE'});
+  }else{
+   throw err;
+  }
+ }
+ if(activeJob===id)closeJobDetail();
+ await refreshJobs();
+ if(typeof overview==='function')await overview();
+ toast(`已删除任务 ${id}`);
+});
 $('#refresh').onclick=refreshJobs;
 $('#clear-jobs').onclick=safely(async()=>{
  if(!confirm('确定清空未保存文献且未进入 V2 提取的历史任务与候选名单吗？\n（已下载或导入文献的任务、已有 V2 数据的任务、模型配置与机构图书馆账号均会自动保留）'))return;

@@ -566,6 +566,22 @@ textarea.is-invalid,input.is-invalid{
 .topic-label-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:7px}
 .topic-label-row label{margin:0}
 .topic-label-row button{padding:3px 10px;font-size:12px;border-radius:7px}
+.ctx-menu{
+ position:fixed;z-index:60;min-width:168px;padding:6px;border-radius:12px;
+ background:var(--glass-elevated);border:1px solid var(--glass-border);
+ backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);
+ box-shadow:var(--glass-shadow-hover);display:flex;flex-direction:column;gap:2px;
+}
+.ctx-menu[hidden]{display:none}
+.ctx-menu button{
+ width:100%;text-align:left;border:0;background:transparent;box-shadow:none;
+ padding:8px 12px;border-radius:8px;font-size:13px;font-weight:540;color:var(--ink-strong);
+}
+.ctx-menu button:hover{background:var(--pale)}
+.ctx-menu button.danger{color:#c93d32}
+:root[data-theme="dark"] .ctx-menu button.danger{color:#ff8a80}
+.ctx-menu button.danger:hover{background:rgba(217,72,59,.14)}
+#job-list tbody tr{cursor:context-menu}
 @media(max-width:860px){.job-kpi{grid-template-columns:repeat(2,1fr)}}
 #toast{
  max-width:min(500px,90vw);overflow-wrap:anywhere;

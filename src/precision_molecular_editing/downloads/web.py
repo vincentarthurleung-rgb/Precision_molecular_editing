@@ -204,6 +204,20 @@ def create_app(config_path):
     def job(jid: str):
         return {**service.report(jid), "events": service.store.events(jid)}
 
+    @app.delete("/api/jobs/{jid}")
+    def delete_job(jid: str, include_extracted: bool = False):
+        with updater.maintenance_lock(PROJECT):
+            row = service.store.job(jid)
+            if (
+                row["status"] == "running"
+                or (futures.get(jid) and not futures[jid].done())
+                or jid in workbench.active
+            ):
+                raise updater.UpdateBlockedError("该任务正在运行中，请先暂停或等待完成后再删除")
+            result = service.delete_job(jid, include_extracted=include_extracted)
+            futures.pop(jid, None)
+        return result
+
     @app.post("/api/jobs/{jid}/select")
     async def select(jid: str, request: Request):
         ids = (await request.json()).get("paper_ids", [])
