@@ -1636,3 +1636,121 @@ def test_delete_job_enforces_include_assets_independently_and_legacy_excludes_ca
         monkeypatch.setattr(sys, "argv", ["pme", "--config", str(p_cfg), "download-run"])
         assert cli.main() == 0
         assert dispatched_ids[-1] != forbidden_id
+
+
+def test_web_resume_continue_and_cli_auto_resume_respect_external_worker_lock(tmp_path, monkeypatch):
+    import fcntl
+    import sys
+    from precision_molecular_editing import cli
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env","max_papers":0,"max_results":0}', encoding="utf-8")
+
+    app = create_app(cfg_path)
+    client = TestClient(app)
+    jid = app.state.service.create(inputs=["10.1038/ext-lock-1"], mode="papers")
+    app.state.service.control(jid, "pause")
+    app.state.service.cfg["max_papers"] = 3
+    events_before = len(app.state.service.store.events(jid))
+
+    job_dir = app.state.service.store.root / "jobs" / jid
+    job_dir.mkdir(parents=True, exist_ok=True)
+    with (job_dir / "worker.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Web resume & continue must return 409 with zero DB/control/config/event mutation.
+        assert client.post(f"/api/jobs/{jid}/resume").status_code == 409
+        assert client.post(f"/api/jobs/{jid}/continue").status_code == 409
+        row = app.state.service.store.job(jid)
+        assert row["status"] == "paused"
+        assert row["control"] == "pause"
+        assert row["config"]["max_papers"] == 0
+        assert len(app.state.service.store.events(jid)) == events_before
+        # Pause/cancel must still be accepted even while worker holds lock.
+        assert client.post(f"/api/jobs/{jid}/pause").status_code == 200
+
+    # Ordinary CLI auto-resume of legacy (200, 200) job while worker.lock is held must also make zero DB mutations.
+    legacy_svc = Service(
+        dl_config.validate(
+            {
+                "root": "outputs/downloads",
+                "env_file": ".env",
+                "mode": "papers",
+                "inputs": ["10.1038/auto-busy-1"],
+                "max_papers": 200,
+                "max_results": 200,
+            }
+        )
+    )
+    legacy_jid = legacy_svc.create()
+    legacy_svc.control(legacy_jid, "pause")
+    legacy_events = len(legacy_svc.store.events(legacy_jid))
+    cli_cfg_path = tmp_path / "configs/auto_busy.json"
+    cli_cfg_path.write_text(
+        json.dumps({"root": "outputs/downloads", "env_file": ".env", "mode": "papers", "inputs": ["10.1038/auto-busy-1"]}),
+        encoding="utf-8",
+    )
+    legacy_dir = legacy_svc.store.root / "jobs" / legacy_jid
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    with (legacy_dir / "worker.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        monkeypatch.setattr(sys, "argv", ["pme", "--config", str(cli_cfg_path), "download-run"])
+        assert cli.main() == 2
+        after = legacy_svc.store.job(legacy_jid)
+        assert after["status"] == "paused"
+        assert after["control"] == "pause"
+        assert after["config"]["max_papers"] == 200
+        assert after["config"]["max_results"] == 200
+        assert len(legacy_svc.store.events(legacy_jid)) == legacy_events
+
+
+def test_clear_jobs_requires_explicit_include_assets_independently_of_include_extracted(tmp_path, monkeypatch):
+    import io
+    from pypdf import PdfWriter
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env"}', encoding="utf-8")
+
+    app = create_app(cfg_path)
+    client = TestClient(app)
+    buf = io.BytesIO()
+    w = PdfWriter()
+    w.add_blank_page(width=72, height=72)
+    w.write(buf)
+    pdf_bytes = buf.getvalue()
+
+    j_plain = app.state.service.create(inputs=["10.1038/clr-a"], mode="papers")
+    p_plain = app.state.service.store.papers(j_plain)[0]
+    app.state.service.import_file(p_plain["id"], "paper", pdf_bytes, "a.pdf")
+
+    j_v2 = app.state.service.create(inputs=["10.1038/clr-b"], mode="papers")
+    p_v2 = app.state.service.store.papers(j_v2)[0]
+    app.state.service.import_file(p_v2["id"], "paper", pdf_bytes, "b.pdf")
+    (app.state.service.store.root / "jobs" / j_v2 / "extraction_v2").mkdir(parents=True, exist_ok=True)
+
+    # Omitting include_assets (even with include_extracted=true) must protect both asset-bearing jobs.
+    r1 = client.post("/api/jobs/clear?include_extracted=true")
+    assert r1.status_code == 200
+    assert r1.json()["removed_jobs"] == 0
+    assert r1.json()["skipped_assets"] == 2
+
+    # Explicit include_assets=false also protects both.
+    r2 = client.post("/api/jobs/clear?include_extracted=true&include_assets=false")
+    assert r2.status_code == 200
+    assert r2.json()["removed_jobs"] == 0
+    assert r2.json()["skipped_assets"] == 2
+
+    # Explicit include_assets=true + include_extracted=true clears both.
+    r3 = client.post("/api/jobs/clear?include_extracted=true&include_assets=true")
+    assert r3.status_code == 200
+    assert r3.json()["removed_jobs"] == 2
+    assert client.get("/api/jobs").json() == []

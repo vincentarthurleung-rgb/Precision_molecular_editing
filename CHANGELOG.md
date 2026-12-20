@@ -2,6 +2,15 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.23] - 2026-12-21
+
+### 统一网页/CLI 任务锁交接与批量清空资产保护（Fixed）
+- **网页 `resume` / `continue` 写前独占获取并交接 `worker.lock`**：`downloads/web.py` 在执行 `resume` / `continue` 前通过 `Service._acquire_worker_lock()` 非阻塞获取任务独占锁，外部进程持锁时直接返回 HTTP `409` 且零数据库/事件写入；取得锁后直接移交给后台 `Service.run(..., worker_lock=...)` 持有直至结束（`pause` 与 `cancel` 不受阻塞）。
+- **普通 CLI 自动续跑同样移入 `worker.lock` 内更新配置**：`cli.py` 无 `--job-id` 路径调用 `service.create(..., update_existing=False)` 查找可复用任务，将配置同步统一交由 `service.run(..., sync_cfg=cfg)` 在取得 `worker.lock` 后执行，返回 `already_running` 时保证零预算改写与零事件写入。
+- **统一批量清空与单项删除的 `include_assets` 默认保护**：`service.clear_jobs()` 与 `POST /api/jobs/clear` 将 `include_assets` 默认值收紧为 `False`（不再隐式继承 `include_extracted`），仅在明确传入 `include_assets=true` 时才移除已登记文献索引。
+
+---
+
 ## [0.3.22] - 2026-12-21
 
 ### CLI 锁内续跑零写入、删除标志独立校验与历史匹配收紧（Fixed）

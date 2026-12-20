@@ -87,19 +87,24 @@ def create_app(config_path):
     async def update_blocked(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
-    def dispatch(jid, *, lock_held=False):
-        if lock_held:
+    def dispatch(jid, *, lock_held=False, worker_lock=None):
+        def _submit():
             current = futures.get(jid)
             if current and not current.done():
+                service._release_worker_lock(worker_lock)
                 return
-            futures[jid] = pool.submit(service.run, jid)
+            try:
+                futures[jid] = pool.submit(service.run, jid, worker_lock=worker_lock)
+            except Exception:
+                service._release_worker_lock(worker_lock)
+                raise
+
+        if lock_held:
+            _submit()
             return
         with updater.task_admission_lock(PROJECT):
-            current = futures.get(jid)
-            if current and not current.done():
-                return
             # Config snapshots are persisted per job; worker ownership is also locked on disk.
-            futures[jid] = pool.submit(service.run, jid)
+            _submit()
 
     @app.get("/", response_class=HTMLResponse)
     def index():
@@ -181,7 +186,7 @@ def create_app(config_path):
         return rows
 
     @app.post("/api/jobs/clear")
-    def clear_jobs(include_extracted: bool = False, include_assets: bool | None = None):
+    def clear_jobs(include_extracted: bool = False, include_assets: bool = False):
         with updater.maintenance_lock(PROJECT):
             running_dl = service.store.query("SELECT id FROM jobs WHERE status='running'")
             if running_dl or any(not f.done() for f in futures.values()) or bool(workbench.active):
@@ -251,16 +256,26 @@ def create_app(config_path):
     @app.post("/api/jobs/{jid}/{action}")
     def action(jid: str, action: str):
         with updater.task_admission_lock(PROJECT):
-            if action in ("resume", "continue") and futures.get(jid) and not futures[jid].done():
-                raise ValueError("任务仍在结束当前请求，请稍后再继续")
-            service.control(jid, action)
             if action in ("resume", "continue"):
-                job_cfg = service.store.job(jid)["config"]
-                for key in public_settings(service.cfg):
-                    job_cfg[key] = service.cfg[key]
-                service.store.execute("UPDATE jobs SET config=? WHERE id=?", (json.dumps(job_cfg), jid))
-                service.store.event(jid, "resume_settings", {k: job_cfg[k] for k in ("max_calls", "max_total_tokens", "agent_enabled")})
-                dispatch(jid, lock_held=True)
+                if futures.get(jid) and not futures[jid].done():
+                    raise updater.UpdateBlockedError("任务仍在结束当前请求，请稍后再继续")
+                service.store.job(jid)
+                worker_lock = service._acquire_worker_lock(jid)
+                if worker_lock is None:
+                    raise updater.UpdateBlockedError("该任务正由其他进程执行中，请等待当前进程结束后再继续")
+                try:
+                    service.control(jid, action)
+                    job_cfg = service.store.job(jid)["config"]
+                    for key in public_settings(service.cfg):
+                        job_cfg[key] = service.cfg[key]
+                    service.store.execute("UPDATE jobs SET config=? WHERE id=?", (json.dumps(job_cfg), jid))
+                    service.store.event(jid, "resume_settings", {k: job_cfg[k] for k in ("max_calls", "max_total_tokens", "agent_enabled")})
+                    dispatch(jid, lock_held=True, worker_lock=worker_lock)
+                    worker_lock = None
+                finally:
+                    service._release_worker_lock(worker_lock)
+            else:
+                service.control(jid, action)
         return {"action": action}
 
     @app.post("/api/manual/{jid}")

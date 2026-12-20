@@ -123,7 +123,31 @@ class Service:
         self.cfg, self.store = cfg, Store(cfg["root"])
         self.network_factory, self.browser_factory = network_factory, browser_factory
 
-    def create(self, inputs=None, topic=None, mode=None, triage=None, *, active_job_ids=None, legacy_default_pairs=()):
+    def _acquire_worker_lock(self, jid):
+        directory = self.store.root / "jobs" / jid
+        directory.mkdir(parents=True, exist_ok=True)
+        lock = (directory / "worker.lock").open("a")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except BlockingIOError:
+            lock.close()
+            return None
+
+    @staticmethod
+    def _release_worker_lock(lock):
+        if lock is None:
+            return
+        try:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        except Exception:
+            pass
+        try:
+            lock.close()
+        except Exception:
+            pass
+
+    def create(self, inputs=None, topic=None, mode=None, triage=None, *, active_job_ids=None, legacy_default_pairs=(), update_existing=True):
         from .. import updater
 
         cfg = dict(self.cfg)
@@ -166,17 +190,23 @@ class Service:
             jid = existing["id"]
             existing_cfg = json.loads(existing["config"])
             is_running = existing["status"] == "running" or (active_job_ids is not None and jid in active_job_ids)
-            if is_running and existing_cfg != cfg:
-                raise updater.UpdateBlockedError("相同任务正在使用不同预算或配置运行，请等待完成或先暂停后再重新提交")
-            if existing_cfg != cfg:
-                self.store.execute("UPDATE jobs SET config=?,updated_at=? WHERE id=?", (encode(cfg), now(), jid))
-                self.store.event(jid, "resubmit_settings", {
-                    "max_papers": cfg["max_papers"],
-                    "max_results": cfg["max_results"],
-                    "max_calls": cfg["max_calls"],
-                    "max_total_tokens": cfg["max_total_tokens"],
-                    "agent_enabled": cfg["agent_enabled"],
-                })
+            if update_existing and existing_cfg != cfg:
+                if is_running:
+                    raise updater.UpdateBlockedError("相同任务正在使用不同预算或配置运行，请等待完成或先暂停后再重新提交")
+                lock = self._acquire_worker_lock(jid)
+                if lock is None:
+                    raise updater.UpdateBlockedError("相同任务正由其他进程执行中，请等待完成后再重新提交")
+                try:
+                    self.store.execute("UPDATE jobs SET config=?,updated_at=? WHERE id=?", (encode(cfg), now(), jid))
+                    self.store.event(jid, "resubmit_settings", {
+                        "max_papers": cfg["max_papers"],
+                        "max_results": cfg["max_results"],
+                        "max_calls": cfg["max_calls"],
+                        "max_total_tokens": cfg["max_total_tokens"],
+                        "agent_enabled": cfg["agent_enabled"],
+                    })
+                finally:
+                    self._release_worker_lock(lock)
         else:
             jid = self.store.create_job(signature, cfg, list(identified.values()))
         if cfg["mode"] == "papers":
@@ -240,9 +270,8 @@ class Service:
                 con.execute("UPDATE papers SET selected=1,status=CASE WHEN status='candidate' THEN 'queued' ELSE status END WHERE id=?", (pid,))
         self.store.update_job(jid, "queued")
 
-    def clear_jobs(self, *, include_extracted: bool = False, include_assets: bool | None = None):
+    def clear_jobs(self, *, include_extracted: bool = False, include_assets: bool = False):
         import shutil
-        allow_assets = include_extracted if include_assets is None else include_assets
         jobs_dir = self.store.root.resolve() / "jobs"
         if jobs_dir.is_symlink():
             raise ValueError("任务目录为符号链接，请先核对存储位置")
@@ -260,7 +289,7 @@ class Service:
                 if not include_extracted and (child / "extraction_v2").exists():
                     summary["skipped_extracted"] += 1
                     continue
-                if jid in assets and not allow_assets:
+                if jid in assets and not include_assets:
                     summary["skipped_assets"] += 1
                     continue
                 # Retain the DB registration on I/O failure so the same action can retry.
@@ -310,17 +339,18 @@ class Service:
             con.execute("DELETE FROM jobs WHERE id=?", (jid,))
         return {"deleted": True, "id": jid, "removed_asset_records": asset_count}
 
-    def run(self, jid, *, sync_cfg=None, resume_if_controlled=False):
+    def run(self, jid, *, sync_cfg=None, resume_if_controlled=False, worker_lock=None):
         from .. import updater
         from . import config as dl_config
         directory = self.store.root / "jobs" / jid
         directory.mkdir(parents=True, exist_ok=True)
-        with updater.operation_lock(dl_config.PROJECT):
-            with (directory / "worker.lock").open("a") as lock:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    return {"id": jid, "status": "already_running"}
+        lock = worker_lock
+        try:
+            with updater.operation_lock(dl_config.PROJECT):
+                if lock is None:
+                    lock = self._acquire_worker_lock(jid)
+                    if lock is None:
+                        return {"id": jid, "status": "already_running"}
                 if sync_cfg is not None:
                     existing_job = self.store.job(jid)
                     updated_cfg = dict(existing_job["config"])
@@ -341,6 +371,8 @@ class Service:
                 if resume_if_controlled and self.store.job(jid)["control"]:
                     self.control(jid, "resume")
                 return self._run(jid, directory)
+        finally:
+            self._release_worker_lock(lock)
 
     def _run(self, jid, directory):
         cfg = self.store.job(jid)["config"]

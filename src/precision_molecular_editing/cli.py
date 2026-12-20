@@ -102,8 +102,8 @@ def main():
                         service.store.job(jid)
                         result = service.run(jid, sync_cfg=cfg, resume_if_controlled=True)
                     else:
-                        jid = service.create(legacy_default_pairs=tuple(legacy_pairs))
-                        result = service.run(jid, resume_if_controlled=True)
+                        jid = service.create(legacy_default_pairs=tuple(legacy_pairs), update_existing=False)
+                        result = service.run(jid, sync_cfg=cfg, resume_if_controlled=True)
             except (KeyError, ValueError, updater.UpdateBlockedError) as exc:
                 parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=False, indent=2))
