@@ -1008,10 +1008,21 @@ async function loadSettings(){
  syncQuickSwitches();
 }
 $('#provider').onchange=()=>syncProviderUI($('#provider').value,'api-base','model','dl-model-list',true);
+function readNonEmptyInt(sel,label){
+ const raw=$(sel).value.trim();
+ if(raw==='')throw Error(label+'不能为空（如需不限请明确填写 0）');
+ const n=Number(raw);
+ if(!Number.isInteger(n)||n<0)throw Error(label+'必须为非负整数');
+ return n;
+}
 $('#save-settings').onclick=safely(async()=>{
  let first=$('#source-order').value;
  let mirrors=$('#fallback-mirrors').value.split(/[,，\n]/).map(x=>x.trim()).filter(Boolean);
- let data={source_order:first==='scholar'?['scholar','publisher','fallback']:['publisher','scholar','fallback'],fallback_enabled:$('#fallback-enabled').checked,fallback_url:$('#fallback-url').value.trim(),fallback_mirrors:mirrors,proxy:$('#proxy').value.trim(),allow_fake_ip_dns:$('#fake-ip').checked,browser_shared_profile:$('#browser-shared-profile').checked,browser_cdp_url:$('#browser-cdp-url').value.trim(),library_enabled:$('#library-enabled').checked,library_url:$('#library-url').value.trim()||'https://lib.shzu.edu.cn/',library_institution:$('#library-institution').value.trim()||'Shihezi University',max_papers:+$('#max-papers').value,max_results:+$('#max-results').value,agent_enabled:$('#agent-enabled').checked,provider:$('#provider').value,api_base:$('#api-base').value.trim(),model:$('#model').value.trim(),max_calls:+$('#max-calls').value,max_total_tokens:+$('#max-tokens').value};
+ let maxPapers=readNonEmptyInt('#max-papers','每批论文下载上限');
+ let maxResults=readNonEmptyInt('#max-results','单次检索候选上限');
+ let maxCalls=readNonEmptyInt('#max-calls','每批模型调用上限');
+ let maxTokens=readNonEmptyInt('#max-tokens','每批 Token 上限');
+ let data={source_order:first==='scholar'?['scholar','publisher','fallback']:['publisher','scholar','fallback'],fallback_enabled:$('#fallback-enabled').checked,fallback_url:$('#fallback-url').value.trim(),fallback_mirrors:mirrors,proxy:$('#proxy').value.trim(),allow_fake_ip_dns:$('#fake-ip').checked,browser_shared_profile:$('#browser-shared-profile').checked,browser_cdp_url:$('#browser-cdp-url').value.trim(),library_enabled:$('#library-enabled').checked,library_url:$('#library-url').value.trim()||'https://lib.shzu.edu.cn/',library_institution:$('#library-institution').value.trim()||'Shihezi University',max_papers:maxPapers,max_results:maxResults,agent_enabled:$('#agent-enabled').checked,provider:$('#provider').value,api_base:$('#api-base').value.trim(),model:$('#model').value.trim(),max_calls:maxCalls,max_total_tokens:maxTokens};
  await api('/api/settings',{method:'PUT',body:JSON.stringify(data)});
  toast('设置已保存');
  await loadSettings();

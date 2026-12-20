@@ -241,7 +241,10 @@ def scholar(browser, query, limit):
     url = "https://scholar.google.com/scholar?q=" + quote(query)
     page = browser.snapshot(url)
     soup = BeautifulSoup(browser.page.content(), "html.parser")
-    for card in soup.select(".gs_r.gs_or.gs_scl")[:limit]:
+    cards = soup.select(".gs_r.gs_or.gs_scl")
+    if limit is not None and limit > 0:
+        cards = cards[:limit]
+    for card in cards:
         link = card.select_one(".gs_rt a[href]")
         if link:
             address = urljoin(page.url, link["href"])
@@ -284,7 +287,7 @@ def discover(query, limit, net, browser, event, checkpoint):
     if unlimited or len(results) < limit:
         checkpoint()
         try:
-            results = merge([*results, *scholar(browser, query, 50 if unlimited else limit)])
+            results = merge([*results, *scholar(browser, query, None if unlimited else limit)])
         except Exception as exc:
             event("discovery_failed", {"source": "scholar", "reason": getattr(exc, "reason", type(exc).__name__)})
     if not results:

@@ -26,8 +26,9 @@ def main():
     desk = sub.add_parser("desktop", help="以独立桌面软件窗口运行")
     desk.add_argument("--port", type=port_number)
     desk.add_argument("--backend", choices=("auto", "chromium", "pywebview"), default="auto")
-    for name in ("download-dry-run", "download-run"):
-        sub.add_parser(name)
+    sub.add_parser("download-dry-run")
+    dl_run = sub.add_parser("download-run")
+    dl_run.add_argument("--job-id", help="指定已有下载任务 ID 直接续跑")
     for name in ("source-dry-run", "source-index", "source-extract", "source-export", "source-integrate", "source-run"):
         sub.add_parser(name)
     for name in ("workflow-dry-run", "workflow-index", "workflow-extract", "workflow-export", "workflow-integrate", "workflow-run", "workflow-catalog-gaps", "workflow-production-run", "workflow-production-dry-run", "workflow-track-gaps"):
@@ -80,16 +81,24 @@ def main():
         if args.command == "download-dry-run":
             result = preview(cfg)
         else:
+            from pathlib import Path
             from . import updater
             from .downloads import config as dl_config
+            raw_cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
+            omitted_limits = "max_papers" not in raw_cfg and "max_results" not in raw_cfg
+            legacy_pairs = ((200, 200), (5, 20)) if omitted_limits else ()
             try:
                 with updater.operation_lock(dl_config.PROJECT):
                     service = Service(cfg)
-                    jid = service.create()
+                    if getattr(args, "job_id", None):
+                        jid = args.job_id
+                        service.store.job(jid)
+                    else:
+                        jid = service.create(legacy_default_pairs=legacy_pairs)
                     if service.store.job(jid)["control"]:
                         service.control(jid, "resume")
                     result = service.run(jid)
-            except (ValueError, updater.UpdateBlockedError) as exc:
+            except (KeyError, ValueError, updater.UpdateBlockedError) as exc:
                 parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if args.command == "download-dry-run" or result.get("status") in ("complete", "awaiting_selection") else 2

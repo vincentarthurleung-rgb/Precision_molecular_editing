@@ -123,7 +123,9 @@ class Service:
         self.cfg, self.store = cfg, Store(cfg["root"])
         self.network_factory, self.browser_factory = network_factory, browser_factory
 
-    def create(self, inputs=None, topic=None, mode=None, triage=None):
+    def create(self, inputs=None, topic=None, mode=None, triage=None, *, active_job_ids=None, legacy_default_pairs=()):
+        from .. import updater
+
         cfg = dict(self.cfg)
         if triage is not None or "triage" in cfg:
             cfg["triage"] = triage_profile(triage if triage is not None else cfg["triage"])
@@ -141,7 +143,33 @@ class Service:
             raise ValueError("请输入至少一篇论文")
         identified = dict(identify(v) for v in cfg["inputs"])
         signature = hashlib.sha256(encode(cfg).encode()).hexdigest()
-        jid = self.store.create_job(signature, cfg, list(identified.values()))
+        existing_rows = self.store.query("SELECT id,status,config FROM jobs WHERE signature=?", (signature,))
+        if not existing_rows and legacy_default_pairs:
+            matched_legacy = []
+            for legacy_mp, legacy_mr in legacy_default_pairs:
+                alt = {**cfg, "max_papers": legacy_mp, "max_results": legacy_mr}
+                alt_sig = hashlib.sha256(encode(alt).encode()).hexdigest()
+                matched_legacy.extend(self.store.query("SELECT id,status,config FROM jobs WHERE signature=?", (alt_sig,)))
+            if len(matched_legacy) == 1:
+                existing_rows = matched_legacy
+        if existing_rows:
+            existing = existing_rows[0]
+            jid = existing["id"]
+            existing_cfg = json.loads(existing["config"])
+            is_running = existing["status"] == "running" or (active_job_ids is not None and jid in active_job_ids)
+            if is_running and existing_cfg != cfg:
+                raise updater.UpdateBlockedError("相同任务正在使用不同预算或配置运行，请等待完成或先暂停后再重新提交")
+            if existing_cfg != cfg:
+                self.store.execute("UPDATE jobs SET config=?,updated_at=? WHERE id=?", (encode(cfg), now(), jid))
+                self.store.event(jid, "resubmit_settings", {
+                    "max_papers": cfg["max_papers"],
+                    "max_results": cfg["max_results"],
+                    "max_calls": cfg["max_calls"],
+                    "max_total_tokens": cfg["max_total_tokens"],
+                    "agent_enabled": cfg["agent_enabled"],
+                })
+        else:
+            jid = self.store.create_job(signature, cfg, list(identified.values()))
         if cfg["mode"] == "papers":
             for key, data in identified.items():
                 self.store.add_paper(jid, key, data, selected=not cfg.get("triage", {}).get("enabled"))

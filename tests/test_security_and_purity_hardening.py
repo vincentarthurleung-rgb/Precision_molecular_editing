@@ -1225,3 +1225,125 @@ def test_review_inputs_verification_and_corrupted_summary_isolation(tmp_path, mo
     assert set(wb.exports(v2_root)) == {"human-reviewed"}
     name, payload = wb.download(jid, "human-reviewed", "dataset_jsonl")
     assert name == "editpredict_dataset.jsonl" and b"r1" in payload
+
+
+def test_resubmit_reused_job_refreshes_budget_and_blocks_running_conflict(tmp_path, monkeypatch):
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_a = dl_config.validate(
+        {
+            "root": str(tmp_path / "outputs/downloads"),
+            "env_file": str(tmp_path / ".env"),
+            "mode": "papers",
+            "inputs": ["10.1038/p1", "10.1038/p2", "10.1038/p3"],
+            "max_papers": 1,
+            "agent_enabled": False,
+            "max_calls": 0,
+        }
+    )
+    svc = Service(cfg_a)
+    jid = svc.create()
+    # Simulate resume overwriting jobs.config to wider/unlimited budget B while keeping signature A.
+    cfg_b = {**cfg_a, "max_papers": 0, "agent_enabled": True, "max_calls": 30}
+    svc.store.execute("UPDATE jobs SET config=? WHERE id=?", (json.dumps(cfg_b), jid))
+
+    # If the job is currently running with different config B, resubmitting A must raise UpdateBlockedError (409).
+    with pytest.raises(updater.UpdateBlockedError):
+        svc.create(active_job_ids={jid})
+
+    # When idle, resubmitting A must restore exact config A instead of keeping stale B.
+    reused = svc.create()
+    assert reused == jid
+    effective = svc.store.job(jid)["config"]
+    assert effective["max_papers"] == 1
+    assert effective["agent_enabled"] is False
+    assert effective["max_calls"] == 0
+
+
+def test_cli_legacy_default_resume_and_explicit_zero_separation(tmp_path, monkeypatch):
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    base = {
+        "root": str(tmp_path / "outputs/downloads"),
+        "env_file": str(tmp_path / ".env"),
+        "mode": "papers",
+        "inputs": ["10.1038/legacy-1", "10.1038/legacy-2"],
+    }
+    legacy_svc = Service(dl_config.validate({**base, "max_papers": 200, "max_results": 200}))
+    legacy_jid = legacy_svc.create()
+
+    # Omitted limits in upgraded CLI config -> matches unique legacy (200, 200) job and resumes it.
+    new_svc = Service(dl_config.validate(base))
+    resumed_jid = new_svc.create(legacy_default_pairs=((200, 200), (5, 20)))
+    assert resumed_jid == legacy_jid
+
+    # Explicit 0, 0 (legacy_default_pairs=()) must NOT silently merge with a separate legacy job.
+    legacy2_svc = Service(dl_config.validate({**base, "inputs": ["10.1038/legacy-3"], "max_papers": 200, "max_results": 200}))
+    legacy2_jid = legacy2_svc.create()
+    explicit_zero_svc = Service(dl_config.validate({**base, "inputs": ["10.1038/legacy-3"], "max_papers": 0, "max_results": 0}))
+    explicit_jid = explicit_zero_svc.create(legacy_default_pairs=())
+    assert explicit_jid != legacy2_jid
+
+
+def test_unlimited_discovery_keeps_all_60_scholar_cards_and_store_avoids_n_plus_one(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    # 1. Unlimited smart discovery must not truncate a 60-card Scholar page at 50.
+    cards_html = "".join(
+        f'<div class="gs_r gs_or gs_scl"><h3 class="gs_rt"><a href="https://doi.org/10.1038/s-{i}">Paper {i}</a></h3></div>'
+        for i in range(60)
+    )
+
+    class EmptyNet:
+        def get(self, url):
+            raise RuntimeError("offline")
+
+    class FakeBrowser:
+        def __init__(self):
+            self.page = SimpleNamespace(content=lambda: cards_html)
+
+        def snapshot(self, url):
+            return SimpleNamespace(url=url)
+
+    found = discovery.discover("skeletal editing", 0, EmptyNet(), FakeBrowser(), lambda *a: None, lambda: None)
+    assert len(found) == 60
+
+    # 2. Store.papers(jid) and Store.paper(pid) must be O(1) queries, not O(N) / O(N^2).
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg = dl_config.validate(
+        {
+            "root": str(tmp_path / "outputs/downloads"),
+            "env_file": str(tmp_path / ".env"),
+            "mode": "papers",
+            "inputs": [f"10.1038/batch-{i}" for i in range(40)],
+        }
+    )
+    svc = Service(cfg)
+    jid = svc.create()
+    pid = svc.store.papers(jid)[0]["id"]
+
+    calls = []
+    real_query = svc.store.query
+
+    def counting_query(sql, params=()):
+        calls.append(sql)
+        return real_query(sql, params)
+
+    monkeypatch.setattr(svc.store, "query", counting_query)
+    batch_rows = svc.store.papers(jid)
+    assert len(batch_rows) == 40
+    assert len(calls) == 2
+
+    calls.clear()
+    single = svc.store.paper(pid)
+    assert single["id"] == pid
+    assert len(calls) == 2
+
+    # 3. Settings UI must guard empty numeric limit inputs instead of coercing "" to 0.
+    from pathlib import Path
+    ui_html = (Path(dl_config.__file__).resolve().parent / "ui.html").read_text(encoding="utf-8")
+    assert "function readNonEmptyInt(sel,label)" in ui_html

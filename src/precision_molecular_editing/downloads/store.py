@@ -81,16 +81,32 @@ class Store:
     def papers(self, jid=None):
         sql, params = ("SELECT * FROM papers WHERE job_id=? ORDER BY rowid", (jid,)) if jid else ("SELECT * FROM papers ORDER BY rowid DESC", ())
         rows = self.query(sql, params)
+        if not rows:
+            return rows
+        by_paper = {}
+        if jid:
+            asset_rows = self.query(
+                "SELECT a.* FROM assets a JOIN papers p ON a.paper_id=p.id WHERE p.job_id=? ORDER BY a.rowid",
+                (jid,),
+            )
+        else:
+            asset_rows = self.query("SELECT * FROM assets ORDER BY rowid")
+        for asset in asset_rows:
+            asset["data"] = json.loads(asset["data"])
+            by_paper.setdefault(asset["paper_id"], []).append(asset)
         for row in rows:
             row["data"] = json.loads(row["data"])
-            row["assets"] = self.assets(row["id"])
+            row["assets"] = by_paper.get(row["id"], [])
         return rows
 
     def paper(self, pid):
-        row = self.query("SELECT job_id FROM papers WHERE id=?", (pid,))
-        if not row:
+        rows = self.query("SELECT * FROM papers WHERE id=?", (pid,))
+        if not rows:
             raise KeyError("论文不存在")
-        return next(p for p in self.papers(row[0]["job_id"]) if p["id"] == pid)
+        row = rows[0]
+        row["data"] = json.loads(row["data"])
+        row["assets"] = self.assets(pid)
+        return row
 
     def update_paper(self, pid, data, status):
         self.execute("UPDATE papers SET data=?,status=?,updated_at=? WHERE id=?", (encode(data), status, now(), pid))

@@ -195,7 +195,8 @@ def create_app(config_path):
         if len(json.dumps(data)) > 100000:
             raise ValueError("任务输入过大")
         with updater.task_admission_lock(PROJECT):
-            jid = service.create(**data)
+            active_ids = {k for k, f in futures.items() if not f.done()}
+            jid = service.create(**data, active_job_ids=active_ids)
             dispatch(jid, lock_held=True)
         return {"id": jid}
 
