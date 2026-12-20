@@ -754,9 +754,13 @@ $('#ctx-delete-job').onclick=safely(async()=>{
  try{
   await api(`/api/jobs/${encodeURIComponent(id)}`,{method:'DELETE'});
  }catch(err){
-  if(String(err.message||'').includes('V2 提取')){
-   if(!confirm(`任务 ${id} 包含 V2 提取/审阅/导出数据。\n确定要连同提取结果一起永久删除吗？`))return;
-   await api(`/api/jobs/${encodeURIComponent(id)}?include_extracted=true`,{method:'DELETE'});
+  const msg=String(err.message||'');
+  if(msg.includes('V2 提取')){
+   if(!confirm(`任务 ${id} 包含 V2 提取/审阅/导出数据。\n确定要连同提取结果和文献索引一起永久删除吗？`))return;
+   await api(`/api/jobs/${encodeURIComponent(id)}?include_extracted=true&include_assets=true`,{method:'DELETE'});
+  }else if(msg.includes('已登记')){
+   if(!confirm(`${msg}\n\n确定继续删除任务 ${id} 并移除这些文献库索引吗？`))return;
+   await api(`/api/jobs/${encodeURIComponent(id)}?include_assets=true`,{method:'DELETE'});
   }else{
    throw err;
   }

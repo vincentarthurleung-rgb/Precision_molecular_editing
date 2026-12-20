@@ -146,12 +146,18 @@ class Service:
         existing_rows = self.store.query("SELECT id,status,config FROM jobs WHERE signature=?", (signature,))
         if not existing_rows and legacy_default_pairs:
             matched_legacy = []
+            seen_ids = set()
             for legacy_mp, legacy_mr in legacy_default_pairs:
                 alt = {**cfg, "max_papers": legacy_mp, "max_results": legacy_mr}
                 alt_sig = hashlib.sha256(encode(alt).encode()).hexdigest()
-                matched_legacy.extend(self.store.query("SELECT id,status,config FROM jobs WHERE signature=?", (alt_sig,)))
+                for row in self.store.query("SELECT id,status,config FROM jobs WHERE signature=?", (alt_sig,)):
+                    if row["id"] not in seen_ids:
+                        seen_ids.add(row["id"])
+                        matched_legacy.append(row)
             if len(matched_legacy) == 1:
                 existing_rows = matched_legacy
+            elif len(matched_legacy) > 1:
+                raise ValueError("检测到多个匹配的历史任务，请使用 --job-id 指定要续跑的任务 ID: " + ", ".join(r["id"] for r in matched_legacy))
         if existing_rows:
             existing = existing_rows[0]
             jid = existing["id"]
@@ -268,7 +274,7 @@ class Service:
                 summary["removed_jobs"] += 1
         return summary
 
-    def delete_job(self, jid, *, include_extracted: bool = False):
+    def delete_job(self, jid, *, include_extracted: bool = False, include_assets: bool = False):
         import shutil
         if not isinstance(jid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", jid):
             raise ValueError("无效的任务 ID")
@@ -285,6 +291,12 @@ class Service:
                 raise KeyError("任务不存在")
             if not include_extracted and (child / "extraction_v2").exists():
                 raise ValueError("该任务已包含 V2 提取/审阅/导出数据，如需强制删除请再次确认")
+            asset_count = con.execute(
+                "SELECT COUNT(*) FROM assets a JOIN papers p ON a.paper_id=p.id WHERE p.job_id=?",
+                (jid,),
+            ).fetchone()[0]
+            if not include_assets and not include_extracted and asset_count > 0:
+                raise ValueError(f"该任务已登记 {asset_count} 个已下载/导入的文献文件；删除将移除文献库索引（原文件保留在 files/ 目录），如需删除请再次确认")
             if child.exists():
                 shutil.rmtree(child)
             con.execute("DELETE FROM triage_decisions WHERE paper_id IN (SELECT id FROM papers WHERE job_id=?)", (jid,))
@@ -292,7 +304,7 @@ class Service:
             con.execute("DELETE FROM assets WHERE paper_id IN (SELECT id FROM papers WHERE job_id=?)", (jid,))
             con.execute("DELETE FROM papers WHERE job_id=?", (jid,))
             con.execute("DELETE FROM jobs WHERE id=?", (jid,))
-        return {"deleted": True, "id": jid}
+        return {"deleted": True, "id": jid, "removed_asset_records": asset_count}
 
     def run(self, jid):
         from .. import updater

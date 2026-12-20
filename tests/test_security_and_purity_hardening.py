@@ -1386,10 +1386,27 @@ def test_delete_single_job_endpoint_respects_locks_v2_protection_and_fk_order(tm
     # Deleting jid1 succeeds and leaves jid2 untouched.
     r1 = client.delete(f"/api/jobs/{jid1}")
     assert r1.status_code == 200
-    assert r1.json() == {"deleted": True, "id": jid1}
+    assert r1.json() == {"deleted": True, "id": jid1, "removed_asset_records": 0}
     assert not j1_dir.exists()
     assert [j["id"] for j in client.get("/api/jobs").json()] == [jid2]
     assert client.delete(f"/api/jobs/{jid1}").status_code == 404
+
+    # Deleting a job with registered assets requires explicit include_assets=true confirmation.
+    import io
+    from pypdf import PdfWriter
+    pdf_buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.write(pdf_buf)
+    jid3 = app.state.service.create(inputs=["10.1038/del-3"], mode="papers")
+    p3 = app.state.service.store.papers(jid3)[0]
+    app.state.service.import_file(p3["id"], "paper", pdf_buf.getvalue(), "del3.pdf")
+    r3_blocked = client.delete(f"/api/jobs/{jid3}")
+    assert r3_blocked.status_code == 400
+    assert "已登记 1 个" in r3_blocked.json()["detail"]
+    r3_ok = client.delete(f"/api/jobs/{jid3}?include_assets=true")
+    assert r3_ok.status_code == 200
+    assert r3_ok.json()["removed_asset_records"] == 1
 
     # Deleting jid2 without include_extracted is refused (400), succeeds with include_extracted=true.
     assert client.delete(f"/api/jobs/{jid2}").status_code == 400
@@ -1397,3 +1414,93 @@ def test_delete_single_job_endpoint_respects_locks_v2_protection_and_fk_order(tm
     assert r2.status_code == 200
     assert not j2_v2.exists()
     assert client.get("/api/jobs").json() == []
+
+
+def test_cli_job_id_resume_applies_current_budget_and_single_omitted_limit_resumes_legacy(tmp_path, monkeypatch):
+    import sys
+    from precision_molecular_editing import cli
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+
+    # 1. --job-id resume must apply current stricter budget & agent_enabled=False instead of stale unlimited config.
+    wide_cfg = dl_config.validate(
+        {
+            "root": "outputs/downloads",
+            "env_file": ".env",
+            "mode": "papers",
+            "inputs": ["10.1038/j1", "10.1038/j2", "10.1038/j3"],
+            "max_papers": 0,
+            "max_calls": 30,
+            "agent_enabled": True,
+        }
+    )
+    svc = Service(wide_cfg)
+    jid = svc.create()
+
+    strict_cfg_path = tmp_path / "configs/strict.json"
+    strict_cfg_path.write_text(
+        json.dumps(
+            {
+                "root": "outputs/downloads",
+                "env_file": ".env",
+                "mode": "papers",
+                "inputs": ["10.1038/j1", "10.1038/j2", "10.1038/j3"],
+                "max_papers": 1,
+                "max_calls": 0,
+                "agent_enabled": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    observed = {}
+
+    def fake_run(self, job_id):
+        observed["cfg"] = self.store.job(job_id)["config"]
+        return {"id": job_id, "status": "complete"}
+
+    monkeypatch.setattr(Service, "run", fake_run)
+    monkeypatch.setattr(sys, "argv", ["pme", "--config", str(strict_cfg_path), "download-run", "--job-id", jid])
+    assert cli.main() == 0
+    assert observed["cfg"]["max_papers"] == 1
+    assert observed["cfg"]["max_calls"] == 0
+    assert observed["cfg"]["agent_enabled"] is False
+
+    # 2. Omitting only ONE limit field (max_results or max_papers) still resumes the unique legacy v0.3.16 job.
+    legacy_one = Service(
+        dl_config.validate(
+            {
+                "root": "outputs/downloads",
+                "env_file": ".env",
+                "mode": "papers",
+                "inputs": ["10.1038/single-omit-a"],
+                "max_papers": 10,
+                "max_results": 200,
+            }
+        )
+    ).create()
+    single_omit_path = tmp_path / "configs/single_omit.json"
+    single_omit_path.write_text(
+        json.dumps(
+            {
+                "root": "outputs/downloads",
+                "env_file": ".env",
+                "mode": "papers",
+                "inputs": ["10.1038/single-omit-a"],
+                "max_papers": 10,
+            }
+        ),
+        encoding="utf-8",
+    )
+    seen_jid = {}
+
+    def capture_run(self, job_id):
+        seen_jid["id"] = job_id
+        return {"id": job_id, "status": "complete"}
+
+    monkeypatch.setattr(Service, "run", capture_run)
+    monkeypatch.setattr(sys, "argv", ["pme", "--config", str(single_omit_path), "download-run"])
+    assert cli.main() == 0
+    assert seen_jid["id"] == legacy_one

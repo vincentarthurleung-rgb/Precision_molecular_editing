@@ -84,17 +84,41 @@ def main():
             from pathlib import Path
             from . import updater
             from .downloads import config as dl_config
+            from .downloads.store import encode, now
             raw_cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
-            omitted_limits = "max_papers" not in raw_cfg and "max_results" not in raw_cfg
-            legacy_pairs = ((200, 200), (5, 20)) if omitted_limits else ()
+            mp_omitted = "max_papers" not in raw_cfg
+            mr_omitted = "max_results" not in raw_cfg
+            legacy_pairs = []
+            if mp_omitted or mr_omitted:
+                mp_vals = (200, 5) if mp_omitted else (cfg["max_papers"],)
+                mr_vals = (200, 20) if mr_omitted else (cfg["max_results"],)
+                for mp in mp_vals:
+                    for mr in mr_vals:
+                        if (mp, mr) != (cfg["max_papers"], cfg["max_results"]) and (mp, mr) not in legacy_pairs:
+                            legacy_pairs.append((mp, mr))
             try:
                 with updater.operation_lock(dl_config.PROJECT):
                     service = Service(cfg)
                     if getattr(args, "job_id", None):
                         jid = args.job_id
-                        service.store.job(jid)
+                        existing_job = service.store.job(jid)
+                        updated_cfg = dict(existing_job["config"])
+                        for key in dl_config.public_settings(cfg):
+                            updated_cfg[key] = cfg[key]
+                        if updated_cfg != existing_job["config"]:
+                            service.store.execute(
+                                "UPDATE jobs SET config=?,updated_at=? WHERE id=?",
+                                (encode(updated_cfg), now(), jid),
+                            )
+                            service.store.event(jid, "resume_settings", {
+                                "max_papers": updated_cfg["max_papers"],
+                                "max_results": updated_cfg["max_results"],
+                                "max_calls": updated_cfg["max_calls"],
+                                "max_total_tokens": updated_cfg["max_total_tokens"],
+                                "agent_enabled": updated_cfg["agent_enabled"],
+                            })
                     else:
-                        jid = service.create(legacy_default_pairs=legacy_pairs)
+                        jid = service.create(legacy_default_pairs=tuple(legacy_pairs))
                     if service.store.job(jid)["control"]:
                         service.control(jid, "resume")
                     result = service.run(jid)

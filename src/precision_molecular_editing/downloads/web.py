@@ -205,7 +205,7 @@ def create_app(config_path):
         return {**service.report(jid), "events": service.store.events(jid)}
 
     @app.delete("/api/jobs/{jid}")
-    def delete_job(jid: str, include_extracted: bool = False):
+    def delete_job(jid: str, include_extracted: bool = False, include_assets: bool = False):
         with updater.maintenance_lock(PROJECT):
             row = service.store.job(jid)
             if (
@@ -214,7 +214,7 @@ def create_app(config_path):
                 or jid in workbench.active
             ):
                 raise updater.UpdateBlockedError("该任务正在运行中，请先暂停或等待完成后再删除")
-            result = service.delete_job(jid, include_extracted=include_extracted)
+            result = service.delete_job(jid, include_extracted=include_extracted, include_assets=include_assets)
             futures.pop(jid, None)
         return result
 
