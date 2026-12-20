@@ -127,16 +127,43 @@ def invalidate(folder):
         (folder/name).unlink(missing_ok=True)
 
 
+def review_snapshot(root, cfg, tier, *, parse=False):
+    """Hash exactly the bytes used for admission. Never read paths from a summary."""
+    paths = {"human_excluded": root / "human_excluded.jsonl"}
+    if tier == "human-reviewed":
+        paths["reviewed_records"] = Path(cfg.get("reviewed_records") or root / "reviewed_records.jsonl").resolve()
+    fingerprints, rows = {}, {}
+    for name, path in paths.items():
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            raw = None
+        fingerprints[name] = {
+            "exists": raw is not None,
+            "sha256": hashlib.sha256(raw).hexdigest() if raw is not None else None,
+            "size": len(raw or b""),
+        }
+        if name == "reviewed_records":
+            fingerprints[name]["path"] = str(path)
+        if parse:
+            rows[name] = {}
+            for line in (raw or b"").splitlines():
+                if line.strip():
+                    record = json.loads(line.decode("utf-8"))
+                    if not isinstance(record, dict) or not record.get("reaction_id"):
+                        raise ValueError(f"审阅记录格式错误：{name}")
+                    rows[name][record["reaction_id"]] = record
+    return fingerprints, rows
+
+
 def export(root, cfg, papers, tier="cross-verified"):
     if tier not in ("cross-verified", "human-reviewed"):
         raise ValueError("unknown tier")
     native = ChemIR()
     records = {r["reaction_id"]: r for r in iter_jsonl(root/"chemir.jsonl")}
-    excluded_ids = {r["reaction_id"] for r in iter_jsonl(root/"human_excluded.jsonl")}
-    reviewed = {}
-    if tier == "human-reviewed":
-        review_path = cfg.get("reviewed_records") or root/"reviewed_records.jsonl"
-        reviewed = {r["reaction_id"]: r for r in iter_jsonl(Path(review_path))}
+    review_inputs, decisions = review_snapshot(root, cfg, tier, parse=True)
+    excluded_ids = decisions["human_excluded"].keys()
+    reviewed = decisions.get("reviewed_records", {})
     allowed_classes = resolve_allowed_classes(cfg)
     eligible = {p["id"]: p for p in papers}
     accepted, exclusions = [], []
@@ -202,17 +229,6 @@ def export(root, cfg, papers, tier="cross-verified"):
         if artifact_path.is_file():
             raw = artifact_path.read_bytes()
             artifact_hashes[rel] = {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
-    def _file_fp(path: Path):
-        if path.is_file():
-            raw = path.read_bytes()
-            return {"exists": True, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
-        return {"exists": False, "sha256": None, "size": 0}
-
-    review_inputs = {"human_excluded": _file_fp(root / "human_excluded.jsonl")}
-    if tier == "human-reviewed":
-        rec_path = Path(cfg.get("reviewed_records") or root / "reviewed_records.jsonl").resolve()
-        review_inputs["reviewed_records"] = {**_file_fp(rec_path), "path": str(rec_path)}
-
     summary = {"tier": tier, "samples": len(accepted), "excluded": len(exclusions), "output": str(folder),
                "allowed_primary_classes": [] if allowed_classes is None else list(allowed_classes),
                "compiled_hashes": compiled_hashes,
@@ -228,5 +244,8 @@ def export(root, cfg, papers, tier="cross-verified"):
                    negative=sum(not r["is_positive"] for r in accepted),
                    classes=dict(Counter(r["primary_class"] or "unclassified" for r in accepted)),
                    excluded_reasons=dict(Counter(r["reason"] for r in exclusions)))
+    if review_snapshot(root, cfg, tier)[0] != review_inputs:
+        invalidate(folder)
+        raise ValueError("导出期间人工审阅依据已变化，请核对后重新导出")
     atomic_write_json(folder/"summary.json", summary)
     return summary

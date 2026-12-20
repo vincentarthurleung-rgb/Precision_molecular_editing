@@ -26,7 +26,8 @@ from .._vendor.client_factory import (
 )
 from .._vendor.io import atomic_write_json, atomic_write_jsonl, iter_jsonl
 from ..downloads.store import now
-from ..export_editpredict import admission, invalidate
+from ..export_editpredict import admission, invalidate, review_snapshot
+from ..downloads.scope import needs_scope_review
 from ..sources import digest
 from ..upstream import ChemIR
 from . import layout, pipeline
@@ -203,6 +204,8 @@ class V2WorkbenchService:
                 or (data.get("triage_report", {}).get("profile") or {}).get("enabled") is not True
                 or any(p["triage_report"]["status"] != "eligible_for_extraction" for p in data["papers"])):
             raise ValueError("任务尚无可抽取的放行清单")
+        if any(needs_scope_review(p["triage_report"], data["triage_report"]["profile"]) for p in data["papers"]):
+            raise ValueError("旧外周自动放行缺少有效的外周证据，请继续下载任务并重新核对")
         return path, data["papers"]
 
     def job_config(self, root):
@@ -363,82 +366,55 @@ class V2WorkbenchService:
             if not isinstance(committed, dict) or not committed.get("export_id"):
                 continue
             try:
-                summary = read(safe_file(root, tier, "summary.json"))
-            except (OSError, ValueError):
+                summary = V2WorkbenchService._verified_export(root, tier, committed, compile_id, expected_hashes)
+            except (OSError, ValueError, TypeError):
+                # One damaged tier must not hide the other tier or its downloads.
                 continue
-            if not isinstance(summary, dict) or not summary:
-                continue
-            # 3. Verify compilation version, input hashes, and committed export transaction ID.
-            if summary.get("compiled_hashes") != expected_hashes:
-                continue
-            if compile_id and summary.get("compile_id") != compile_id:
-                continue
-            if summary.get("export_id") != committed.get("export_id"):
-                continue
-            if "allowed_primary_classes" in committed and summary.get("allowed_primary_classes") != committed.get("allowed_primary_classes"):
-                continue
-
-            # 3b. Verify human review inputs (human_excluded.jsonl for both tiers; reviewed_records.jsonl for human-reviewed).
-            review_inputs = summary.get("review_inputs")
-            if isinstance(review_inputs, dict):
-                def _fp(path: Path):
-                    if path.is_file():
-                        return {"exists": True, "sha256": layout.sha(path), "size": path.stat().st_size}
-                    return {"exists": False, "sha256": None, "size": 0}
-                exp_excl = review_inputs.get("human_excluded")
-                if not isinstance(exp_excl, dict) or _fp(root / "human_excluded.jsonl") != exp_excl:
-                    continue
-                if tier == "human-reviewed":
-                    exp_rev = review_inputs.get("reviewed_records")
-                    if not isinstance(exp_rev, dict) or not exp_rev.get("path"):
-                        continue
-                    live_rev = _fp(Path(exp_rev["path"]))
-                    if any(live_rev[k] != exp_rev.get(k) for k in ("exists", "sha256", "size")):
-                        continue
-            elif tier == "human-reviewed" or (root / "human_excluded.jsonl").is_file():
-                continue
-
-            # 4. Verify every exported artifact against recorded SHA256, size, and sample count.
-            artifact_hashes = summary.get("artifact_hashes")
-            if not isinstance(artifact_hashes, dict) or "editpredict_dataset.jsonl" not in artifact_hashes or "excluded.jsonl" not in artifact_hashes:
-                continue
-            tier_dir = safe_file(root, tier)
-            integrity_ok = True
-            for rel, meta in artifact_hashes.items():
-                if not isinstance(meta, dict) or not meta.get("sha256") or not isinstance(meta.get("size"), int):
-                    integrity_ok = False
-                    break
-                parts = tuple(Path(rel).parts)
-                try:
-                    artifact_path = safe_file(tier_dir, *parts)
-                except ValueError:
-                    integrity_ok = False
-                    break
-                if not artifact_path.is_file():
-                    integrity_ok = False
-                    break
-                if artifact_path.stat().st_size != meta["size"] or layout.sha(artifact_path) != meta["sha256"]:
-                    integrity_ok = False
-                    break
-            if not integrity_ok:
-                continue
-            dataset_path = safe_file(tier_dir, "editpredict_dataset.jsonl")
-            actual_samples = sum(1 for line in dataset_path.read_text(encoding="utf-8").splitlines() if line.strip())
-            if actual_samples != summary.get("samples"):
-                continue
-
-            files = [
-                k for k, name in FILES.items()
-                if (name == "summary.json" or name in artifact_hashes) and safe_file(tier_dir, name).is_file()
-            ]
-            if (
-                "drug_edit_kg_export/nodes.csv" in artifact_hashes
-                and "drug_edit_kg_export/edges.csv" in artifact_hashes
-                and all(safe_file(tier_dir, "drug_edit_kg_export", name).is_file() for name in ("nodes.csv", "edges.csv"))
-            ):
-                files.append("kg_zip")
-            result[tier] = {**summary, "artifacts": files}
+            if summary is not None:
+                result[tier] = summary
         return result
+
+    @staticmethod
+    def _verified_export(root, tier, committed, compile_id, expected_hashes):
+        folder = safe_file(root, tier)
+        summary = read(safe_file(folder, "summary.json"))
+        if not isinstance(summary, dict) or summary.get("tier") != tier:
+            return None
+        if (summary.get("compiled_hashes") != expected_hashes
+                or (compile_id and summary.get("compile_id") != compile_id)
+                or summary.get("export_id") != committed["export_id"]
+                or summary.get("allowed_primary_classes") != committed.get("allowed_primary_classes")):
+            return None
+        inputs = review_snapshot(root, committed, tier)[0]
+        if "review_inputs_hash" in committed and digest(inputs) != committed["review_inputs_hash"]:
+            return None
+        # Pre-0.3.15 fast exports had no review snapshot. Only allow those
+        # when neither a saved snapshot nor a current exclusion list exists.
+        if "review_inputs" not in summary:
+            if tier != "cross-verified" or "review_inputs_hash" in committed or inputs["human_excluded"]["exists"]:
+                return None
+        elif summary["review_inputs"] != inputs:
+            return None
+
+        hashes = summary.get("artifact_hashes")
+        required = {"editpredict_dataset.jsonl", "excluded.jsonl"}
+        kg = {"drug_edit_kg_export/nodes.csv", "drug_edit_kg_export/edges.csv"}
+        if (not isinstance(hashes, dict) or not required.issubset(hashes)
+                or set(hashes) - (required | kg | {"editpredict_dataset.parquet"})):
+            return None
+        for rel, meta in hashes.items():
+            path = safe_file(folder, *Path(rel).parts)
+            if (not isinstance(meta, dict) or type(meta.get("size")) is not int
+                    or not path.is_file() or path.stat().st_size != meta["size"]
+                    or layout.sha(path) != meta.get("sha256")):
+                return None
+        with (folder / "editpredict_dataset.jsonl").open(encoding="utf-8") as stream:
+            if type(summary.get("samples")) is not int or sum(1 for line in stream if line.strip()) != summary["samples"]:
+                return None
+        files = [k for k, name in FILES.items() if name == "summary.json" or name in hashes]
+        if kg.issubset(hashes):
+            files.append("kg_zip")
+        return {**summary, "artifacts": files}
 
     def details(self, jid):
         root = self.root(jid)
@@ -604,6 +580,8 @@ class V2WorkbenchService:
         root = self.root(jid)
         if tier not in TIERS or artifact not in (*FILES, "kg_zip"):
             raise KeyError("无此导出文件")
+        if not (root / "state.json").is_file():
+            raise KeyError("暂无该文件，请先导出")
         with pipeline.locked(root):
             if artifact not in self.exports(root).get(tier, {}).get("artifacts", []):
                 raise KeyError("暂无该文件，请先导出")

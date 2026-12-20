@@ -164,3 +164,78 @@ def test_conflict_overview_and_no_approval(tmp_path, monkeypatch):
         assert client.get("/api/overview").json()["structure_conflicts"] == 1
         row, = client.get(url+"/records?filter=conflicts").json()["items"]
         assert client.post(url+"/records/"+row["reaction_id"]+"/review", json={"decision": "approve"}).status_code == 400
+
+
+@pytest.mark.parametrize("tier", ["cross-verified", "human-reviewed"])
+def test_review_input_change_during_export_fails_closed(bench, monkeypatch, tier):
+    from precision_molecular_editing import export_editpredict
+
+    client, url, root, _ = bench
+    assert client.post(url+"/run").json()["started"]
+    assert wait(client, url)["status"] == "completed"
+    item, = client.get(url+"/records").json()["items"]
+    rid = item["reaction_id"]
+    assert client.post(url+"/records/"+rid+"/review", json={"decision": "approve"}).status_code == 200
+    options = {"tier": tier, "allowed_primary_classes": ["oxidation"]}
+    assert client.post(url+"/export", json=options).json()["samples"] == 1
+    split = export_editpredict.split_groups
+
+    def replace_after_admission(rows):
+        split(rows)
+        if tier == "human-reviewed":
+            (root/"reviewed_records.jsonl").write_bytes(b"")
+        else:
+            (root/"human_excluded.jsonl").write_text(json.dumps({"reaction_id": rid})+"\n")
+
+    with monkeypatch.context() as change:
+        change.setattr(export_editpredict, "split_groups", replace_after_admission)
+        assert client.post(url+"/export", json=options).status_code == 400
+    assert client.get(url+"/download/"+tier+"/dataset_jsonl").status_code == 404
+    assert not (root/tier/"summary.json").exists()
+    assert client.post(url+"/export", json=options).json()["samples"] == 0
+
+
+def test_wrong_review_path_type_isolated_per_tier(bench):
+    client, url, root, _ = bench
+    assert client.post(url+"/run").json()["started"]
+    assert wait(client, url)["status"] == "completed"
+    for tier in ("cross-verified", "human-reviewed"):
+        assert client.post(url+"/export", json={"tier": tier}).status_code == 200
+    path = root/"human-reviewed"/"summary.json"
+    summary = json.loads(path.read_text())
+    summary["review_inputs"]["reviewed_records"]["path"] = ["wrong type"]
+    path.write_text(json.dumps(summary))
+    assert client.get(url).status_code == 200
+    assert client.get(url+"/download/human-reviewed/dataset_jsonl").status_code == 404
+    assert client.get(url+"/download/cross-verified/dataset_jsonl").status_code == 200
+    assert client.post(url+"/export", json={"tier": "cross-verified"}).status_code == 200
+
+
+def test_clear_keeps_imports_and_failed_directories_are_retryable(tmp_path, monkeypatch):
+    from test_downloads import pdf
+    from precision_molecular_editing import updater
+
+    app, jid, _, _ = workspace(tmp_path, monkeypatch)
+    service = app.state.service
+    saved = service.create(inputs=["10.1234/second"])
+    paper, = service.store.papers(saved)
+    aid = service.import_file(paper["id"], "paper", pdf("fixture DOI 10.1234/second"), "sample.pdf")
+    jobs = service.store.root/"jobs"
+    with TestClient(app) as client:
+        with updater.maintenance_lock(tmp_path):
+            assert client.post("/api/v2/jobs/"+jid+"/run").status_code == 409
+        assert client.get("/api/v2/jobs/"+saved+"/download/cross-verified/dataset_jsonl").status_code == 404
+        assert not (jobs/saved/"extraction_v2").exists()
+
+        def fail(*args, **kwargs):
+            raise OSError("simulated")
+
+        with monkeypatch.context() as io:
+            io.setattr(shutil, "rmtree", fail)
+            body = client.post("/api/jobs/clear").json()
+            assert not body["cleared"] and body["cleanup_errors"]
+            assert len(client.get("/api/jobs").json()) == 2
+        body = client.post("/api/jobs/clear").json()
+        assert body["cleared"] and body["removed_jobs"] == body["skipped_assets"] == 1
+        assert not (jobs/jid).exists()
+        assert client.get("/api/files/"+aid).status_code == 200

@@ -257,3 +257,55 @@ def test_retry_after_increasing_budget_reuses_download(setup):
     assert service.run(jid)["status"] == "complete"
     assert service.eligible_manifest(jid)["papers"]
     assert len(calls) == 2 and before == net.calls
+
+
+@pytest.mark.parametrize("bonds", [[], ["C-C"], ["C-O", "C-S"]])
+def test_peripheral_rejects_empty_or_incompatible_bonds(setup, bonds):
+    service, _, _ = setup
+    with pytest.raises(ValueError, match="目标键"):
+        service.create(triage={**PROFILE, "target_domain": "peripheral_molecular_editing",
+                               "target_bond_edits": bonds})
+    assert not service.store.query("SELECT id FROM jobs")
+
+
+def test_peripheral_upgrade_requires_evidence_and_preserves_manual_decision(setup, monkeypatch):
+    from precision_molecular_editing.extraction_v2 import layout
+
+    service, calls, _ = setup
+    profile = {**PROFILE, "target_domain": "peripheral_molecular_editing", "target_bond_edits": ["c–n"]}
+    for packet in (PRE, POST):
+        monkeypatch.setitem(packet, "skeletal_editing_match", "none")
+        monkeypatch.setitem(packet, "peripheral_editing_match", "exact")
+    jid = service.create(triage=profile)
+    service.run(jid)
+    path = service.store.root / "jobs" / jid / "eligible-manifest.json"
+    paper, = layout.manifest_papers(path)
+    assert [c["item_key"] for c in calls] == ["pre", "post"]
+    assert service.store.job(jid)["config"]["triage"]["target_bond_edits"] == ["C-N"]
+    assert not triage.target_match({**POST, "skeletal_editing_match": "exact"}, profile)
+
+    # Simulate a v0.3.14 automatic verdict and its original exported manifest.
+    legacy = paper["triage_report"]
+    del legacy["model"]["peripheral_editing_match"]
+    legacy["model"]["skeletal_editing_match"] = "exact"
+    stored = service.store.paper(paper["id"])
+    service.store.decide(stored, legacy, selected=False, status="complete")
+    manifest = json.loads(path.read_text())
+    manifest["papers"][0]["triage_report"] = legacy
+    manifest["papers"][0]["data"]["triage"] = legacy
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="外周"):
+        layout.manifest_papers(path)
+    assert not service.eligible_manifest(jid)["papers"]
+    assert service.report(jid)["papers"][0]["data"]["triage"]["status"] == "scope_recheck"
+    assert service.create(triage=profile) == jid
+    service.run(jid)
+    pending, = service.borderline(jid)
+    assert pending["code"] == "scope_recheck"
+    assert not layout.manifest_papers(path)
+    service.adjudicate(pending["paper_id"], "approve", "manual fixture")
+    service.run(jid)
+    approved, = layout.manifest_papers(path)
+    assert approved["triage_report"]["human_triage_override"] is True
+    assert approved["triage_report"]["previous_decision"] == legacy
+    assert len(calls) == 2

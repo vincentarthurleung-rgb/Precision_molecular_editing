@@ -185,7 +185,7 @@ def create_app(config_path):
                 raise updater.UpdateBlockedError("当前仍有任务正在后台运行，请先暂停或等待完成后再清空")
             summary = service.clear_jobs(include_extracted=include_extracted)
             futures.clear()
-        return {"cleared": True, **summary}
+        return {"cleared": not summary["cleanup_errors"], **summary}
 
     @app.post("/api/jobs")
     async def create(request: Request):
@@ -297,8 +297,9 @@ def create_app(config_path):
 
     @app.get("/api/manifests/{jid}")
     def manifest(jid: str):
-        service.store.job(jid)
-        return service.export(jid)
+        with updater.operation_lock(PROJECT):
+            service.store.job(jid)
+            return service.export(jid)
 
     @app.get("/workbench.js")
     def workbench_script():

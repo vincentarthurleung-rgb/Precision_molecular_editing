@@ -251,10 +251,11 @@ def scholar(browser, query, limit):
 
 def discover(query, limit, net, browser, event, checkpoint):
     q = quote(query, safe="")
-    oa_limit = min(limit, 200)
-    cr_limit = min(limit, 1000)
-    epmc_limit = min(limit, 1000)
-    s2_limit = min(limit, 100)
+    unlimited = limit is None or limit <= 0
+    oa_limit = 200 if unlimited else min(limit, 200)
+    cr_limit = 1000 if unlimited else min(limit, 1000)
+    epmc_limit = 1000 if unlimited else min(limit, 1000)
+    s2_limit = 100 if unlimited else min(limit, 100)
     endpoints = [
         ("openalex", f"https://api.openalex.org/works?search={q}&per_page={oa_limit}", lambda d: d["results"]),
         ("crossref", f"https://api.crossref.org/works?query.bibliographic={q}&filter=type:journal-article&rows={cr_limit}", lambda d: d["message"]["items"]),
@@ -269,19 +270,23 @@ def discover(query, limit, net, browser, event, checkpoint):
         group = []
         try:
             raw, _, _ = net.get(url)
-            for item in extract(json.loads(raw))[:limit]:
+            items = extract(json.loads(raw))
+            if not unlimited:
+                items = items[:limit]
+            for item in items:
                 group.append(metadata(source, item))
         except Exception as exc:
             event("discovery_failed", {"source": source, "reason": getattr(exc, "reason", type(exc).__name__)})
         groups.append(group)
-    rows = [group[i] for i in range(limit) for group in groups if i < len(group)]
+    max_len = max((len(g) for g in groups), default=0)
+    rows = [group[i] for i in range(max_len) for group in groups if i < len(group)]
     results = merge(rows)
-    if len(results) < limit:
+    if unlimited or len(results) < limit:
         checkpoint()
         try:
-            results = merge([*results, *scholar(browser, query, limit)])
+            results = merge([*results, *scholar(browser, query, 50 if unlimited else limit)])
         except Exception as exc:
             event("discovery_failed", {"source": "scholar", "reason": getattr(exc, "reason", type(exc).__name__)})
     if not results:
         raise ValueError("所有检索源均无可用结果，请检查检索词或来源记录")
-    return results[:limit]
+    return results if unlimited else results[:limit]

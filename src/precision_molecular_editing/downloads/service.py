@@ -16,6 +16,7 @@ from .net import AccessBlocked, Network, Page
 from .store import Store, encode, now
 from . import triage as screening
 from .config import triage_profile
+from .scope import needs_scope_review
 from ..eligibility import gate
 from .discovery import DOI, OA_ENRICH_SOURCES, doi, discover, enrich_oa_links, metadata
 
@@ -52,8 +53,11 @@ def identify(value):
 
 def preview(cfg):
     unique = dict(identify(v) for v in cfg["inputs"])
-    return {"mode": cfg["mode"], "topic": cfg["topic"], "papers": list(unique.values())[:cfg["max_papers"]],
-            "unique_inputs": len(unique), "deferred_inputs": max(0, len(unique) - cfg["max_papers"]),
+    cap = cfg["max_papers"]
+    selected_papers = list(unique.values()) if cap <= 0 else list(unique.values())[:cap]
+    deferred_inputs = 0 if cap <= 0 else max(0, len(unique) - cap)
+    return {"mode": cfg["mode"], "topic": cfg["topic"], "papers": selected_papers,
+            "unique_inputs": len(unique), "deferred_inputs": deferred_inputs,
             "source_order": cfg["source_order"], "fallback_enabled": cfg["fallback_enabled"],
             "fallback_url": cfg["fallback_url"], "max_results": cfg["max_results"],
             "budget": {k: cfg[k] for k in ("max_calls", "max_total_tokens", "agent_enabled")},
@@ -190,7 +194,8 @@ class Service:
         known = {p["id"] for p in self.store.papers(jid)}
         if not ids or not set(ids).issubset(known):
             raise ValueError("请选择本任务内的候选论文")
-        if len(ids) > self.store.job(jid)["config"]["max_papers"]:
+        max_p = self.store.job(jid)["config"]["max_papers"]
+        if max_p > 0 and len(ids) > max_p:
             raise ValueError("超过本批论文预算")
         with self.store.connect() as con:
             con.execute("UPDATE papers SET selected=0 WHERE job_id=?", (jid,))
@@ -200,50 +205,40 @@ class Service:
 
     def clear_jobs(self, *, include_extracted: bool = False):
         import shutil
-        jobs_dir = (self.store.root / "jobs").resolve()
-        root_resolved = self.store.root.resolve()
-        all_jids = [r["id"] for r in self.store.query("SELECT id FROM jobs")]
-        target_jids = []
-        skipped_extracted = 0
-        for jid in all_jids:
-            v2_dir = jobs_dir / jid / "extraction_v2"
-            if not include_extracted and v2_dir.exists():
-                skipped_extracted += 1
-                continue
-            target_jids.append(jid)
-        if not target_jids:
-            return {"removed_jobs": 0, "skipped_extracted": skipped_extracted, "cleanup_errors": []}
-        placeholders = ",".join("?" for _ in target_jids)
+        jobs_dir = self.store.root.resolve() / "jobs"
+        if jobs_dir.is_symlink():
+            raise ValueError("任务目录为符号链接，请先核对存储位置")
+        summary = {"removed_jobs": 0, "skipped_extracted": 0, "skipped_assets": 0, "cleanup_errors": []}
         with self.store.connect() as con:
-            con.execute(
-                f"DELETE FROM triage_decisions WHERE paper_id IN (SELECT id FROM papers WHERE job_id IN ({placeholders}))",
-                target_jids,
-            )
-            con.execute(f"DELETE FROM events WHERE job_id IN ({placeholders})", target_jids)
-            con.execute(
-                f"DELETE FROM assets WHERE paper_id IN (SELECT id FROM papers WHERE job_id IN ({placeholders}))",
-                target_jids,
-            )
-            con.execute(f"DELETE FROM papers WHERE job_id IN ({placeholders})", target_jids)
-            con.execute(f"DELETE FROM jobs WHERE id IN ({placeholders})", target_jids)
-        cleanup_errors = []
-        if jobs_dir.is_dir() and jobs_dir.is_relative_to(root_resolved):
-            for jid in target_jids:
-                child = (jobs_dir / jid).resolve()
-                if not child.is_relative_to(jobs_dir) or not child.exists():
+            con.execute("BEGIN IMMEDIATE")
+            assets = {r[0] for r in con.execute(
+                "SELECT DISTINCT p.job_id FROM papers p JOIN assets a ON p.id=a.paper_id")}
+            for row in con.execute("SELECT id FROM jobs").fetchall():
+                jid = row["id"]
+                child = jobs_dir / jid
+                if not re.fullmatch(r"[a-zA-Z0-9_-]+", jid) or child.is_symlink():
+                    summary["cleanup_errors"].append(f"{jid}: 请核对任务目录")
                     continue
+                if not include_extracted and (child / "extraction_v2").exists():
+                    summary["skipped_extracted"] += 1
+                    continue
+                if jid in assets and not include_extracted:
+                    summary["skipped_assets"] += 1
+                    continue
+                # Retain the DB registration on I/O failure so the same action can retry.
                 try:
-                    if child.is_dir():
+                    if child.exists():
                         shutil.rmtree(child)
-                    else:
-                        child.unlink()
                 except OSError as exc:
-                    cleanup_errors.append(f"{jid}: {exc}")
-        return {
-            "removed_jobs": len(target_jids),
-            "skipped_extracted": skipped_extracted,
-            "cleanup_errors": cleanup_errors,
-        }
+                    summary["cleanup_errors"].append(f"{jid}: {type(exc).__name__}")
+                    continue
+                con.execute("DELETE FROM triage_decisions WHERE paper_id IN (SELECT id FROM papers WHERE job_id=?)", (jid,))
+                con.execute("DELETE FROM events WHERE job_id=?", (jid,))
+                con.execute("DELETE FROM assets WHERE paper_id IN (SELECT id FROM papers WHERE job_id=?)", (jid,))
+                con.execute("DELETE FROM papers WHERE job_id=?", (jid,))
+                con.execute("DELETE FROM jobs WHERE id=?", (jid,))
+                summary["removed_jobs"] += 1
+        return summary
 
     def run(self, jid):
         from .. import updater
@@ -303,7 +298,7 @@ class Service:
                 elif paper["status"] in ("blocked", "failed", "waiting_model", "budget_stopped"):
                     # Only explicitly re-queued papers (via resume) are retried; continue skips prior failures.
                     continue
-                if completed >= cfg["max_papers"]:
+                if cfg["max_papers"] > 0 and completed >= cfg["max_papers"]:
                     deferred = True
                     break
                 changed_flags = bool(paper["data"].pop("retry_requested", None))
@@ -364,18 +359,31 @@ class Service:
             for data in rows:
                 key = data["doi"] or "title:" + data["title"].casefold()
                 self.store.add_paper(jid, key, data, selected=False)
+        # Keep the old verdict and asset bindings available to the human reviewer.
+        papers = self.store.papers(jid)
+        for paper in papers:
+            old = paper["data"].get("triage", {})
+            if needs_scope_review(old, profile):
+                stage = "pre" if old["status"] == "pre_auto_approved" else "post"
+                report = screening.decision(stage + "_borderline", "scope_recheck",
+                                            "旧外周判定缺少有效的外周命中证据，请重新核对",
+                                            previous_decision=old, asset_hashes=old.get("asset_hashes", {}),
+                                            evidence_quotes=old.get("evidence_quotes", []),
+                                            missing_checks=["peripheral_editing_match"])
+                self.store.decide(paper, report, selected=False, status=report["status"], event="scope_recheck")
+
         def needs_screening(paper):
             old = paper["data"].get("triage")
             return not old or (old["status"] == "pre_borderline" and old["code"] == "model_disabled"
                                and cfg["agent_enabled"] and agent.configured())
 
-        pending = [p for p in self.store.papers(jid) if needs_screening(p)]
+        pending = [p for p in papers if needs_screening(p)]
         if not pending:
             return
         known = screening.collected(self.store, jid)
-        known.update(p["data"]["doi"] for p in self.store.papers(jid) if not needs_screening(p) and p["data"].get("doi"))
+        known.update(p["data"]["doi"] for p in papers if not needs_screening(p) and p["data"].get("doi"))
         known_titles = {
-            fp for p in self.store.papers(jid) if not needs_screening(p)
+            fp for p in papers if not needs_screening(p)
             for fp in (screening.title_fingerprint(p["data"].get("title")),) if fp
         }
         # Prefer English international editions (e.g. anie.*) over German mirror editions (ange.*) when deduplicating by title.
@@ -423,7 +431,10 @@ class Service:
             from bs4 import BeautifulSoup
             html = browser.page.content()
             soup = BeautifulSoup(html, "html.parser")
-            for card in soup.select(".gs_r.gs_or.gs_scl")[:cfg["max_results"]]:
+            cards = soup.select(".gs_r.gs_or.gs_scl")
+            if cfg["max_results"] > 0:
+                cards = cards[:cfg["max_results"]]
+            for card in cards:
                 heading = card.select_one(".gs_rt")
                 link = heading.select_one("a[href]") if heading else None
                 if not link:
@@ -433,7 +444,7 @@ class Service:
                 key, data = identify(item["url"])
                 data.update(item)
                 self.store.add_paper(jid, key, data, selected=False)
-                if len(self.store.papers(jid)) >= cfg["max_results"]:
+                if cfg["max_results"] > 0 and len(self.store.papers(jid)) >= cfg["max_results"]:
                     return
         if not self.store.papers(jid):
             raise ValueError("未找到可识别的Scholar结果；请检查检索词或浏览器快照")
@@ -872,7 +883,8 @@ class Service:
         papers = []
         for paper in self.store.papers(jid):
             report = paper["data"].get("triage", {})
-            if report.get("status") != "eligible_for_extraction":
+            if (report.get("status") != "eligible_for_extraction"
+                    or needs_scope_review(report, job["config"].get("triage"))):
                 continue
             files = self._eligible_assets(paper)
             if files:
@@ -924,6 +936,11 @@ class Service:
         job = self.store.job(jid)
         usage_path = self.store.root / "jobs" / jid / "model_usage.json"
         usage = agent.stats() if agent else json.loads(usage_path.read_text()) if usage_path.exists() else {}
+        papers = self.store.papers(jid)
+        for paper in papers:
+            report = paper["data"].get("triage", {})
+            if needs_scope_review(report, job["config"].get("triage")):
+                paper["data"]["triage"] = {**report, "status": "scope_recheck", "reason": "旧外周判定需重新核对"}
         return {"triage": job["config"].get("triage"), "id": jid, "status": job["status"], "error": job["error"], "created_at": job["created_at"],
-                "mode": job["config"]["mode"], "topic": job["config"]["topic"], "papers": self.store.papers(jid),
+                "mode": job["config"]["mode"], "topic": job["config"]["topic"], "papers": papers,
                 "usage": usage, "manifest": str(self.store.root / "jobs" / jid / "manifest.json")}

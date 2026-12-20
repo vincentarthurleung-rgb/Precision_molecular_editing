@@ -353,9 +353,10 @@ def resolve(root, conflict_id, action, smiles=None, note="", mapper=None):
                         tier_cfg = tier_exports.get(tier)
                         if tier_cfg is not None:
                             export_id = uuid.uuid4().hex
-                            export(root, {**tier_cfg, "compile_id": state["compile_id"], "export_id": export_id}, papers, tier)
+                            exported = export(root, {**tier_cfg, "compile_id": state["compile_id"], "export_id": export_id}, papers, tier)
                             committed = dict(tier_cfg)
                             committed["export_id"] = export_id
+                            committed["review_inputs_hash"] = digest(exported["review_inputs"])
                             state.setdefault("exports_by_tier", {})[tier] = committed
                             atomic_write_json(root/"state.json", state)
                     return result
@@ -401,6 +402,7 @@ def run(cfg, command, tier="cross-verified", *, model=None, ocr=None, mapper=Non
                 result = export(root, export_cfg, papers, tier)
                 saved_export = export_settings(cfg)
                 saved_export["export_id"] = export_id
+                saved_export["review_inputs_hash"] = digest(result["review_inputs"])
                 state["export"] = saved_export
                 state.setdefault("exports_by_tier", {})[tier] = saved_export
                 invalidated = [t for t in (state.get("invalidated_tiers") or []) if t != tier]

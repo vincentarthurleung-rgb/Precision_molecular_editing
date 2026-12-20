@@ -10,6 +10,7 @@ import jsonschema
 from ..sources import digest, normalize
 from .agent import WaitingModel
 from .config import PROJECT
+from .scope import is_peripheral_profile, target_match
 from .discovery import doi
 
 PATENT = re.compile(r"\b(?:WO|US|EP|CN|JP)[\s/-]*\d{4,}(?:[/.-]\d+)*[A-Z]\d?\b", re.I)
@@ -79,28 +80,9 @@ def decision(status, code, reason, **details):
             **details}
 
 
-_BOND_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\u2500\u2501\ufe58\ufe63\uff0d]+")
-
-
 def title_fingerprint(title: str | None) -> str | None:
     text = "".join(re.findall(r"[a-z0-9\u4e00-\u9fff]+", (title or "").lower()))
     return text if len(text) >= 24 else None
-
-
-def _norm_bond_text(text: str) -> str:
-    cleaned = _BOND_DASH_RE.sub("-", str(text or "")).lower()
-    cleaned = re.sub(r"\s*-\s*", "-", cleaned)
-    return cleaned.strip()
-
-
-def _bond_matches(target: str, observed: str) -> bool:
-    t = _norm_bond_text(target)
-    o = _norm_bond_text(observed)
-    if not t or not o:
-        return False
-    if t == o:
-        return True
-    return re.search(r"(?<![a-z0-9])" + re.escape(t) + r"(?![a-z0-9])", o) is not None
 
 
 def hard_filter(data, known=(), reference=(), excluded=(), known_titles=()):
@@ -148,7 +130,7 @@ def semantic(agent, stage, profile, sample, properties, instruction):
                 max_retries=0,
                 read_timeout_seconds=90,
             )
-    task_packet = {"paper_key": "triage_v1/" + key, "item_key": stage, "input": payload}
+    task_packet = {"paper_key": ("triage_peripheral_v2/" if is_peripheral_profile(profile) else "triage_v1/") + key, "item_key": stage, "input": payload}
     if endpoint:
         task_packet["upstream_fingerprints"] = {"endpoint": endpoint}
     packet = agent.runner.extract_packet(
@@ -164,24 +146,6 @@ def semantic(agent, stage, profile, sample, properties, instruction):
 def quoted(result, text):
     source = normalize(text)
     return bool(result["evidence_quotes"]) and all(normalize(q) and normalize(q) in source for q in result["evidence_quotes"])
-
-
-def is_peripheral_profile(profile):
-    return (profile or {}).get("target_domain") == "peripheral_molecular_editing"
-
-
-def target_match(result, profile):
-    edits = profile["target_bond_edits"]
-    if is_peripheral_profile(profile):
-        if result.get("peripheral_editing_match") != "exact":
-            return False
-    else:
-        if result.get("skeletal_editing_match") != "exact":
-            return False
-    if not edits:
-        return True
-    observed = result.get("bond_edit_types") or []
-    return any(_bond_matches(t, o) for t in edits for o in observed)
 
 
 def guard_triage_result(result, data, profile):

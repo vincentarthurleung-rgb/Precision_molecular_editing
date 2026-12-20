@@ -6,12 +6,13 @@ from copy import deepcopy
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .scope import normalize_bonds
 from .._vendor.client_factory import PROVIDER_PRESETS, resolve_effective_endpoint, validate_api_base
 
 PROJECT = Path(os.environ.get("PME_PROJECT_ROOT", Path(__file__).resolve().parents[3])).resolve()
 DEFAULTS = {
     "root": "outputs/downloads", "env_file": ".env", "mode": "papers", "inputs": [],
-    "topic": "", "max_papers": 200, "max_results": 200, "max_calls": 5000,
+    "topic": "", "max_papers": 0, "max_results": 0, "max_calls": 5000,
     "max_total_tokens": 50000000, "provider": "deepseek", "api_base": "",
     "model": "deepseek-flash", "max_output_tokens": 1200,
     "source_order": ["publisher", "scholar", "fallback"],
@@ -51,6 +52,9 @@ def triage_profile(raw):
         if isinstance(default, list) and (not isinstance(value, list) or len(value) > 20 or
                 not all(isinstance(v, str) and v.strip() and len(v) <= 50 for v in value)):
             raise ValueError(f"{key} 必须为短文本数组")
+    if profile["enabled"]:
+        profile["target_domain"] = profile["target_domain"].strip()
+        profile["target_bond_edits"] = normalize_bonds(profile["target_domain"], profile["target_bond_edits"])
     path = profile["reference_db_path"]
     if path is not None:
         if not isinstance(path, str) or not path.endswith((".sqlite", ".sqlite3", ".db")):
@@ -91,8 +95,8 @@ def validate(data):
                   "max_browser_steps": 100, "max_file_mb": 1000, "port": 65535,
                   "timeout_seconds": 120, "http_retries": 3}.items():
         if type(cfg[k]) is not int or not 1 <= cfg[k] <= hi:
-            # Zero model calls is an explicit deterministic-only budget.
-            if not (k in ("max_calls", "max_total_tokens", "http_retries") and type(cfg[k]) is int and cfg[k] == 0):
+            # 0 means unlimited for max_papers/max_results, and explicit zero-budget/no-retry for max_calls/tokens/retries.
+            if not (k in ("max_papers", "max_results", "max_calls", "max_total_tokens", "http_retries") and type(cfg[k]) is int and cfg[k] == 0):
                 raise ValueError(f"{k} 必须在 1..{hi} 范围内")
     if cfg["mode"] not in ("papers", "topic") or not isinstance(cfg["inputs"], list):
         raise ValueError("mode 必须为 papers/topic，inputs 必须为数组")

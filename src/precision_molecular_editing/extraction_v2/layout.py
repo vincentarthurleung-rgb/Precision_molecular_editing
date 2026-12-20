@@ -6,6 +6,7 @@ import re
 import subprocess
 import tempfile
 
+from ..downloads.scope import needs_scope_review
 from ..sources import digest, normalize, parse_pdf
 
 SPECTRA = re.compile(
@@ -43,6 +44,8 @@ def manifest_papers(path):
         report = paper["triage_report"]
         if report["status"] != "eligible_for_extraction" or report != paper["data"].get("triage"):
             raise ValueError("清单中含未放行的论文或不一致的裁决")
+        if needs_scope_review(report, data["triage_report"]["profile"]):
+            raise ValueError("旧外周自动放行缺少有效的外周证据，请继续下载任务并重新核对")
         if paper.get("section_hints", {}) != report.get("section_hints", {}):
             raise ValueError("章节提示与复核报告不一致")
         hashes = report["asset_hashes"]

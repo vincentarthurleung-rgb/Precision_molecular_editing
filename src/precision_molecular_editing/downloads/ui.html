@@ -50,9 +50,10 @@
    <div id="edit-bond-pills" class="actions" style="gap:8px"></div>
   </div>
  </div>
+ <div class="hint" id="scope-hint" role="status"></div>
  <div class="topic-label-row"><label for="topic">研究主题或关键词（与上方方向联动，自动记住）</label><button type="button" class="plain" id="clear-topic">清空重写</button></div>
  <textarea id="topic" placeholder="点击上方编辑方向自动填入，或直接输入你的研究主题／英文检索式。"></textarea>
- <div class="hint">内周骨架编辑与外周精准编辑分别绑定对应键类型，不能拆开单选；当前主题会自动保存在本机，换方向时点上方选项或「清空重写」。</div>
+ <div class="hint">方向与目标键同步保存。手写关键词会单独保留，点击上方方向可重新生成。</div>
 </div>
 <div id="input-error" class="input-error" role="alert"></div>
 <div class="quick-bar">
@@ -65,7 +66,7 @@
  <div id="quick-alert" class="quick-alert" role="alert"><span id="quick-alert-text"></span><button type="button" class="primary" id="quick-alert-go">前往配置 →</button></div>
 </div>
 <div id="topic-rules-wrap" hidden><details class="rules" id="rules-details"><summary>高级筛选与防杂质规则（研究领域已设为默认）</summary>
-<label for="domain">研究领域</label><input id="domain" value="molecular_skeletal_editing">
+<label for="domain">研究领域</label><input id="domain" readonly value="molecular_skeletal_editing">
 <label for="bonds">目标键编辑（逗号分隔）</label><input id="bonds" value="C-N, C-O">
 <label for="intent">筛选目标</label><input id="intent" value="分子骨架编辑的一手合成实验，关注目标键断裂、重排或单原子置换">
 <label><input id="auto-pass" type="checkbox" checked>自动放行高置信论文</label>
@@ -350,12 +351,12 @@
       <input id="proxy" type="text" placeholder="http://127.0.0.1:7890">
      </div>
      <div class="cfg-item">
-      <label for="max-papers">每批论文下载上限</label>
-      <input type="number" id="max-papers" min="1" max="10000">
+      <label for="max-papers">每批论文下载上限（0 = 不限）</label>
+      <input type="number" id="max-papers" min="0" max="10000">
      </div>
      <div class="cfg-item">
-      <label for="max-results">单次检索候选上限</label>
-      <input type="number" id="max-results" min="1" max="5000">
+      <label for="max-results">单次检索候选上限（0 = 不限）</label>
+      <input type="number" id="max-results" min="0" max="5000">
      </div>
     </div>
    </div>
@@ -476,7 +477,7 @@ const EDIT_SCOPE_CATALOG={
  }
 };
 const BASE_DISCOVERY_DEFAULTS={scope:'skeletal',selected_ids:['skeletal_co'],topic:EDIT_SCOPE_CATALOG.skeletal.options[0].query,domain:EDIT_SCOPE_CATALOG.skeletal.domain,bonds:'C-O',intent:EDIT_SCOPE_CATALOG.skeletal.intent,smart:true,auto_pass:true,require_yield:true,require_si:true,reference_db:''};
-let selectedScope='skeletal',selectedOptionIds=['skeletal_co'];
+let selectedScope='skeletal',selectedOptionIds=['skeletal_co'],customTopic=false;
 
 function activeScopeOptions(){return (EDIT_SCOPE_CATALOG[selectedScope]||EDIT_SCOPE_CATALOG.skeletal).options}
 function normalizeSelectionForScope(){
@@ -516,22 +517,41 @@ function applySelectionToFields(){
  $('#domain').value=meta.domain;
  $('#bonds').value=chosen.map(o=>o.bond).join(', ');
  $('#intent').value=meta.intent;
+ customTopic=false;
  $('#topic').value=buildTopicFromSelection();
+ updateScopeHint();
  clearInputError();
  saveDiscoveryDefaults(true);
+}
+function updateScopeHint(){
+ $('#scope-hint').textContent=!selectedOptionIds.length?'目标键无效，请选择当前方向下的键类型。':
+  customTopic?'当前使用手写检索词，请核对它与筛选方向是否一致。':'';
+}
+function syncBondSelection(){
+ const entered=$('#bonds').value.split(/[,，]/).map(x=>x.trim().toUpperCase().replace(/[‐‑‒–—―−─━﹘﹣－]/g,'-').replace(/\s*-\s*/g,'-')).filter(Boolean);
+ const chosen=activeScopeOptions().filter(o=>entered.includes(o.bond.toUpperCase()));
+ selectedOptionIds=chosen.length===new Set(entered).size?chosen.map(o=>o.id):[];
+ document.querySelectorAll('#edit-bond-pills [data-opt]').forEach(b=>b.classList.toggle('active',selectedOptionIds.includes(b.dataset.opt)));
+ if(!customTopic)$('#topic').value=selectedOptionIds.length?buildTopicFromSelection():'';
+ updateScopeHint();
 }
 function loadDiscoveryDefaults(){
  let saved={};
  try{saved=JSON.parse(localStorage.getItem(DISCOVERY_DEFAULTS_KEY)||'{}')||{}}catch{}
  const d={...BASE_DISCOVERY_DEFAULTS,...saved};
- selectedScope=EDIT_SCOPE_CATALOG[d.scope]?d.scope:'skeletal';
+ selectedScope=Object.hasOwn(EDIT_SCOPE_CATALOG,d.scope)?d.scope:'skeletal';
  selectedOptionIds=Array.isArray(d.selected_ids)?d.selected_ids.filter(Boolean):[EDIT_SCOPE_CATALOG[selectedScope].options[0].id];
  renderEditPicker();
  const meta=EDIT_SCOPE_CATALOG[selectedScope];
  const chosen=activeScopeOptions().filter(o=>selectedOptionIds.includes(o.id));
  $('#topic').value=typeof d.topic==='string'?d.topic:buildTopicFromSelection();
- $('#domain').value=d.domain||meta.domain;
+ const topic=$('#topic').value;
+ const generated=Object.values(EDIT_SCOPE_CATALOG).some(m=>
+  m.options.some(o=>o.query===topic)||(topic.startsWith(m.prefix+' ')&&topic.endsWith(' bond')));
+ customTopic=typeof d.custom_topic==='boolean'?d.custom_topic:!generated;
+ $('#domain').value=meta.domain;
  $('#bonds').value=d.bonds??chosen.map(o=>o.bond).join(', ');
+ syncBondSelection();
  $('#intent').value=d.intent||meta.intent;
  $('#smart').checked=d.smart!==false;
  $('#auto-pass').checked=d.auto_pass!==false;
@@ -540,7 +560,7 @@ function loadDiscoveryDefaults(){
  $('#reference-db').value=d.reference_db||'';
 }
 function saveDiscoveryDefaults(silent=false){
- const d={scope:selectedScope,selected_ids:selectedOptionIds,topic:$('#topic').value,domain:$('#domain').value.trim()||EDIT_SCOPE_CATALOG[selectedScope].domain,bonds:$('#bonds').value.trim(),intent:$('#intent').value.trim(),smart:$('#smart').checked,auto_pass:$('#auto-pass').checked,require_yield:$('#require-yield').checked,require_si:$('#require-si').checked,reference_db:$('#reference-db').value.trim()};
+ const d={scope:selectedScope,custom_topic:customTopic,selected_ids:selectedOptionIds,topic:$('#topic').value,domain:$('#domain').value.trim()||EDIT_SCOPE_CATALOG[selectedScope].domain,bonds:$('#bonds').value.trim(),intent:$('#intent').value.trim(),smart:$('#smart').checked,auto_pass:$('#auto-pass').checked,require_yield:$('#require-yield').checked,require_si:$('#require-si').checked,reference_db:$('#reference-db').value.trim()};
  try{localStorage.setItem(DISCOVERY_DEFAULTS_KEY,JSON.stringify(d))}catch{}
  if(!silent)toast('已将当前研究方向、主题与筛选规则设为默认');
 }
@@ -552,15 +572,16 @@ document.querySelectorAll('.pill-pick[data-scope]').forEach(btn=>btn.onclick=()=
  applySelectionToFields();
 });
 $('#clear-topic').onclick=()=>{
+ customTopic=true;
+ updateScopeHint();
  $('#topic').value='';
  clearInputError();
  saveDiscoveryDefaults(true);
  $('#topic').focus();
 };
 $('#bonds').addEventListener('input',()=>{
- const entered=$('#bonds').value.split(/[,，]/).map(x=>x.trim().toUpperCase()).filter(Boolean);
- selectedOptionIds=activeScopeOptions().filter(o=>entered.includes(o.bond.toUpperCase())).map(o=>o.id);
- document.querySelectorAll('#edit-bond-pills [data-opt]').forEach(b=>b.classList.toggle('active',selectedOptionIds.includes(b.dataset.opt)));
+ clearInputError();
+ syncBondSelection();
  saveDiscoveryDefaults(true);
 });
 $('#save-topic-defaults').onclick=()=>saveDiscoveryDefaults(false);
@@ -569,6 +590,7 @@ $('#reset-topic-defaults').onclick=()=>{try{localStorage.removeItem(DISCOVERY_DE
 function clearInputError(){
  $('#papers').classList.remove('is-invalid');
  $('#topic').classList.remove('is-invalid');
+ $('#bonds').classList.remove('is-invalid');
  $('#input-error').classList.remove('show');
  $('#input-error').textContent='';
 }
@@ -582,7 +604,7 @@ function showInputError(el,msg){
  toast(msg);
 }
 $('#papers').addEventListener('input',clearInputError);
-$('#topic').addEventListener('input',()=>{clearInputError();saveDiscoveryDefaults(true)});
+$('#topic').addEventListener('input',()=>{customTopic=true;updateScopeHint();clearInputError();saveDiscoveryDefaults(true)});
 
 function openSettingsPane(pane){
  switchView('settings');
@@ -648,6 +670,11 @@ function setMode(m){mode=m;clearInputError();$('#papers-input').hidden=m!=='pape
 $('#papers-tab').onclick=()=>setMode('papers');$('#topic-tab').onclick=()=>setMode('topic');
 function validateTaskInput(){
  clearInputError();
+ if(mode==='topic'&&$('#smart').checked&&!selectedOptionIds.length){
+  $('#rules-details').open=true;
+  showInputError($('#bonds'),'请至少选择一个当前编辑方向支持的目标键。');
+  return false;
+ }
  if(mode==='topic'&&!$('#topic').value.trim()){
   showInputError($('#topic'),'请先在上方输入研究主题或英文关键词（例如：skeletal editing C-O bond oxygen insertion）。');
   return false;
@@ -661,8 +688,8 @@ function validateTaskInput(){
 function payload(){
 let rules={};
 if(mode==='topic' && $('#smart').checked) rules.triage={
- enabled:true,target_domain:$('#domain').value.trim(),intent_description:$('#intent').value.trim(),
- target_bond_edits:$('#bonds').value.split(/[,，]/).map(x=>x.trim()).filter(Boolean),
+ enabled:true,target_domain:EDIT_SCOPE_CATALOG[selectedScope].domain,intent_description:$('#intent').value.trim(),
+ target_bond_edits:activeScopeOptions().filter(o=>selectedOptionIds.includes(o.id)).map(o=>o.bond),
  require_concrete_yield:$('#require-yield').checked,require_si_pdf:$('#require-si').checked,
  auto_approve_high_confidence:$('#auto-pass').checked,reference_db_path:$('#reference-db').value.trim()||null
 };
@@ -696,15 +723,17 @@ async function refreshJobs(){
 }
 $('#refresh').onclick=refreshJobs;
 $('#clear-jobs').onclick=safely(async()=>{
- if(!confirm('确定清空未进入 V2 提取的历史下载任务与候选名单吗？\n（已有 V2 提取/审阅/导出数据的任务、模型配置与机构图书馆账号均会自动保留）'))return;
+ if(!confirm('确定清空未保存文献且未进入 V2 提取的历史任务与候选名单吗？\n（已下载或导入文献的任务、已有 V2 数据的任务、模型配置与机构图书馆账号均会自动保留）'))return;
  $('#clear-jobs').disabled=true;
  try{
   const r=await api('/api/jobs/clear',{method:'POST'});
   closeJobDetail();
   await refreshJobs();
   if(typeof overview==='function')await overview();
-  const extra=r.skipped_extracted?`（已自动保护并保留 ${r.skipped_extracted} 条含提取数据的任务）`:'';
-  toast(`已清空 ${r.removed_jobs||0} 条历史任务${extra}`);
+  const kept=(r.skipped_extracted||0)+(r.skipped_assets||0);
+  const message='已清空 '+r.removed_jobs+' 条历史任务，保留 '+kept+' 条含文献或提取数据的任务';
+  if(r.cleanup_errors?.length)alert(message+'。以下任务清理失败，已保留登记，可重试。\n'+r.cleanup_errors.join('\n'));
+  else toast(message);
  }finally{$('#clear-jobs').disabled=false}
 });
 const ATTENTION_PAPER_STATUSES=new Set(['failed','partial','waiting_model','unavailable','blocked','needs_review','budget_stopped','batch_limit','gate_pending']);
@@ -715,7 +744,7 @@ function paperDeferredByBatch(p,job){
 }
 function paperNeedsAction(p,job=null){
  const st=p.data.triage?.status||'';
- if(['pre_borderline','post_borderline'].includes(st))return true;
+ if(['pre_borderline','post_borderline','scope_recheck'].includes(st))return true;
  if(ATTENTION_PAPER_STATUSES.has(p.status))return true;
  if(paperDeferredByBatch(p,job))return true;
  if(p.assets?.some(a=>a.data?.identity?.status==='conflict'))return true;
@@ -770,6 +799,9 @@ function buildDiagnostics(d){
  const deferred=ps.filter(p=>paperDeferredByBatch(p,d));
  const eligible=ps.filter(p=>p.data.triage?.status==='eligible_for_extraction');
  const items=[];
+ if(ps.some(p=>p.data.triage?.status==='scope_recheck')){
+  items.push({cls:'warn',title:'旧外周判定需要核对',desc:'这些论文暂未放行。继续任务后可在待审核列表逐篇核对。',btn:'<button data-action="resume">继续并转入待审核</button>'});
+ }
  if(d.error){
   items.push({cls:'bad',title:'任务异常中断',desc:d.error,btn:'<button data-action="resume">重试任务</button>'});
  }
@@ -878,7 +910,7 @@ async function showJob(id){
  if(select)$('#download-selected').onclick=safely(async()=>{let ids=[...document.querySelectorAll('.paper-choice:checked')].map(x=>x.value);await api(`/api/jobs/${id}/select`,{method:'POST',body:JSON.stringify({paper_ids:ids})});showJob(id)});
  bindImports($('#job-detail'));
 }
-Object.assign(names,{pre_borderline:'下载前待确认',post_borderline:'全文待确认',human_rejected:'人工剔除',
+Object.assign(names,{scope_recheck:'旧外周判定待核对',pre_borderline:'下载前待确认',post_borderline:'全文待确认',human_rejected:'人工剔除',
  human_approved:'人工通过初筛',eligible_for_extraction:'可进入抽取',pre_auto_approved:'自动通过初筛',
  pre_rejected:'初筛拦截',post_rejected:'全文拦截',already_collected:'已收录',gate_pending:'等待重新复核'});
 function decisionSummary(job){

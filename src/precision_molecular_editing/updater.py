@@ -104,21 +104,10 @@ def _lock_path(root: Path | None = None) -> Path:
 
 
 def assert_no_update_running(root: Path | None = None) -> None:
-    resolved = str(Path(root or PROJECT).resolve())
-    with _LIFECYCLE_LOCK:
-        if resolved in _ACTIVE_UPDATE_ROOTS:
-            raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再操作")
-        if resolved in _RESTARTING_ROOTS:
-            raise UpdateBlockedError("系统正在重启以应用更新，请等待重启完成后再操作")
-    lock_path = Path(resolved) / "work/update.lock"
-    if not lock_path.exists():
-        return
-    with lock_path.open("a+") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            fcntl.flock(handle, fcntl.LOCK_UN)
-        except BlockingIOError as exc:
-            raise UpdateBlockedError("系统正在执行在线更新，请等待更新完成后再操作") from exc
+    # Probe the shared file lock before the lifecycle mutex, just like dispatch.
+    # Otherwise a V2 request can wait through maintenance and then start unexpectedly.
+    with operation_lock(root):
+        pass
 
 
 @contextmanager
