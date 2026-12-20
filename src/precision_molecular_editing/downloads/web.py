@@ -181,12 +181,12 @@ def create_app(config_path):
         return rows
 
     @app.post("/api/jobs/clear")
-    def clear_jobs(include_extracted: bool = False):
+    def clear_jobs(include_extracted: bool = False, include_assets: bool | None = None):
         with updater.maintenance_lock(PROJECT):
             running_dl = service.store.query("SELECT id FROM jobs WHERE status='running'")
             if running_dl or any(not f.done() for f in futures.values()) or bool(workbench.active):
                 raise updater.UpdateBlockedError("当前仍有任务正在后台运行，请先暂停或等待完成后再清空")
-            summary = service.clear_jobs(include_extracted=include_extracted)
+            summary = service.clear_jobs(include_extracted=include_extracted, include_assets=include_assets)
             futures.clear()
         return {"cleared": not summary["cleanup_errors"], **summary}
 

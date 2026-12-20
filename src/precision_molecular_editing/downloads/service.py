@@ -150,7 +150,10 @@ class Service:
             for legacy_mp, legacy_mr in legacy_default_pairs:
                 alt = {**cfg, "max_papers": legacy_mp, "max_results": legacy_mr}
                 alt_sig = hashlib.sha256(encode(alt).encode()).hexdigest()
-                for row in self.store.query("SELECT id,status,config FROM jobs WHERE signature=?", (alt_sig,)):
+                for row in self.store.query(
+                    "SELECT id,status,config FROM jobs WHERE signature=? AND status!='cancelled'",
+                    (alt_sig,),
+                ):
                     if row["id"] not in seen_ids:
                         seen_ids.add(row["id"])
                         matched_legacy.append(row)
@@ -237,8 +240,9 @@ class Service:
                 con.execute("UPDATE papers SET selected=1,status=CASE WHEN status='candidate' THEN 'queued' ELSE status END WHERE id=?", (pid,))
         self.store.update_job(jid, "queued")
 
-    def clear_jobs(self, *, include_extracted: bool = False):
+    def clear_jobs(self, *, include_extracted: bool = False, include_assets: bool | None = None):
         import shutil
+        allow_assets = include_extracted if include_assets is None else include_assets
         jobs_dir = self.store.root.resolve() / "jobs"
         if jobs_dir.is_symlink():
             raise ValueError("任务目录为符号链接，请先核对存储位置")
@@ -256,7 +260,7 @@ class Service:
                 if not include_extracted and (child / "extraction_v2").exists():
                     summary["skipped_extracted"] += 1
                     continue
-                if jid in assets and not include_extracted:
+                if jid in assets and not allow_assets:
                     summary["skipped_assets"] += 1
                     continue
                 # Retain the DB registration on I/O failure so the same action can retry.
@@ -295,7 +299,7 @@ class Service:
                 "SELECT COUNT(*) FROM assets a JOIN papers p ON a.paper_id=p.id WHERE p.job_id=?",
                 (jid,),
             ).fetchone()[0]
-            if not include_assets and not include_extracted and asset_count > 0:
+            if not include_assets and asset_count > 0:
                 raise ValueError(f"该任务已登记 {asset_count} 个已下载/导入的文献文件；删除将移除文献库索引（原文件保留在 files/ 目录），如需删除请再次确认")
             if child.exists():
                 shutil.rmtree(child)
@@ -306,7 +310,7 @@ class Service:
             con.execute("DELETE FROM jobs WHERE id=?", (jid,))
         return {"deleted": True, "id": jid, "removed_asset_records": asset_count}
 
-    def run(self, jid):
+    def run(self, jid, *, sync_cfg=None, resume_if_controlled=False):
         from .. import updater
         from . import config as dl_config
         directory = self.store.root / "jobs" / jid
@@ -317,6 +321,25 @@ class Service:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     return {"id": jid, "status": "already_running"}
+                if sync_cfg is not None:
+                    existing_job = self.store.job(jid)
+                    updated_cfg = dict(existing_job["config"])
+                    for key in dl_config.public_settings(sync_cfg):
+                        updated_cfg[key] = sync_cfg[key]
+                    if updated_cfg != existing_job["config"]:
+                        self.store.execute(
+                            "UPDATE jobs SET config=?,updated_at=? WHERE id=?",
+                            (encode(updated_cfg), now(), jid),
+                        )
+                        self.store.event(jid, "resume_settings", {
+                            "max_papers": updated_cfg["max_papers"],
+                            "max_results": updated_cfg["max_results"],
+                            "max_calls": updated_cfg["max_calls"],
+                            "max_total_tokens": updated_cfg["max_total_tokens"],
+                            "agent_enabled": updated_cfg["agent_enabled"],
+                        })
+                if resume_if_controlled and self.store.job(jid)["control"]:
+                    self.control(jid, "resume")
                 return self._run(jid, directory)
 
     def _run(self, jid, directory):

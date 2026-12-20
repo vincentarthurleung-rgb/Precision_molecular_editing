@@ -1457,11 +1457,11 @@ def test_cli_job_id_resume_applies_current_budget_and_single_omitted_limit_resum
     )
     observed = {}
 
-    def fake_run(self, job_id):
+    def fake_inner_run(self, job_id, directory):
         observed["cfg"] = self.store.job(job_id)["config"]
         return {"id": job_id, "status": "complete"}
 
-    monkeypatch.setattr(Service, "run", fake_run)
+    monkeypatch.setattr(Service, "_run", fake_inner_run)
     monkeypatch.setattr(sys, "argv", ["pme", "--config", str(strict_cfg_path), "download-run", "--job-id", jid])
     assert cli.main() == 0
     assert observed["cfg"]["max_papers"] == 1
@@ -1496,11 +1496,143 @@ def test_cli_job_id_resume_applies_current_budget_and_single_omitted_limit_resum
     )
     seen_jid = {}
 
-    def capture_run(self, job_id):
+    def capture_inner_run(self, job_id, directory):
         seen_jid["id"] = job_id
         return {"id": job_id, "status": "complete"}
 
-    monkeypatch.setattr(Service, "run", capture_run)
+    monkeypatch.setattr(Service, "_run", capture_inner_run)
     monkeypatch.setattr(sys, "argv", ["pme", "--config", str(single_omit_path), "download-run"])
     assert cli.main() == 0
     assert seen_jid["id"] == legacy_one
+
+
+def test_busy_cli_job_id_resume_makes_zero_db_mutations_when_worker_locked(tmp_path, monkeypatch):
+    import fcntl
+    import sys
+    from precision_molecular_editing import cli
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+
+    strict_cfg = dl_config.validate(
+        {
+            "root": "outputs/downloads",
+            "env_file": ".env",
+            "mode": "papers",
+            "inputs": ["10.1038/busy-1"],
+            "max_papers": 1,
+            "max_calls": 0,
+            "agent_enabled": False,
+        }
+    )
+    svc = Service(strict_cfg)
+    jid = svc.create()
+    svc.control(jid, "pause")
+    events_before = len(svc.store.events(jid))
+
+    wide_cfg_path = tmp_path / "configs/wide.json"
+    wide_cfg_path.write_text(
+        json.dumps(
+            {
+                "root": "outputs/downloads",
+                "env_file": ".env",
+                "mode": "papers",
+                "inputs": ["10.1038/busy-1"],
+                "max_papers": 0,
+                "max_calls": 30,
+                "agent_enabled": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    job_dir = svc.store.root / "jobs" / jid
+    job_dir.mkdir(parents=True, exist_ok=True)
+    with (job_dir / "worker.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        monkeypatch.setattr(sys, "argv", ["pme", "--config", str(wide_cfg_path), "download-run", "--job-id", jid])
+        rc = cli.main()
+        assert rc == 2
+        after = svc.store.job(jid)
+        assert after["status"] == "paused"
+        assert after["control"] == "pause"
+        assert after["config"]["max_papers"] == 1
+        assert after["config"]["max_calls"] == 0
+        assert after["config"]["agent_enabled"] is False
+        assert len(svc.store.events(jid)) == events_before
+
+
+def test_delete_job_enforces_include_assets_independently_and_legacy_excludes_cancelled(tmp_path, monkeypatch):
+    import io
+    import sys
+    from pypdf import PdfWriter
+    from precision_molecular_editing import cli
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env"}', encoding="utf-8")
+
+    app = create_app(cfg_path)
+    client = TestClient(app)
+    jid = app.state.service.create(inputs=["10.1038/both-flags"], mode="papers")
+    p = app.state.service.store.papers(jid)[0]
+    buf = io.BytesIO()
+    w = PdfWriter()
+    w.add_blank_page(width=72, height=72)
+    w.write(buf)
+    app.state.service.import_file(p["id"], "paper", buf.getvalue(), "both.pdf")
+    v2_dir = app.state.service.store.root / "jobs" / jid / "extraction_v2"
+    v2_dir.mkdir(parents=True, exist_ok=True)
+
+    # All 3 partial/false combinations MUST be refused with 400; only both True succeeds.
+    assert client.delete(f"/api/jobs/{jid}").status_code == 400
+    assert client.delete(f"/api/jobs/{jid}?include_extracted=true&include_assets=false").status_code == 400
+    assert client.delete(f"/api/jobs/{jid}?include_extracted=false&include_assets=true").status_code == 400
+    assert len(app.state.service.store.papers(jid)[0]["assets"]) == 1
+    assert client.delete(f"/api/jobs/{jid}?include_extracted=true&include_assets=true").status_code == 200
+
+    # Cross-product (5, 200) and cancelled (200, 200) jobs must NOT be implicitly hijacked by omitted-limit CLI.
+    custom_jid = Service(
+        dl_config.validate(
+            {
+                "root": "outputs/downloads",
+                "env_file": ".env",
+                "mode": "papers",
+                "inputs": ["10.1038/custom-cross"],
+                "max_papers": 5,
+                "max_results": 200,
+            }
+        )
+    ).create()
+    cancelled_svc = Service(
+        dl_config.validate(
+            {
+                "root": "outputs/downloads",
+                "env_file": ".env",
+                "mode": "papers",
+                "inputs": ["10.1038/cancelled-legacy"],
+                "max_papers": 200,
+                "max_results": 200,
+            }
+        )
+    )
+    cancelled_jid = cancelled_svc.create()
+    cancelled_svc.control(cancelled_jid, "cancel")
+
+    dispatched_ids = []
+    monkeypatch.setattr(Service, "run", lambda self, j, **kw: (dispatched_ids.append(j), {"id": j, "status": "complete"})[1])
+    for doi_val, forbidden_id in (("10.1038/custom-cross", custom_jid), ("10.1038/cancelled-legacy", cancelled_jid)):
+        p_cfg = tmp_path / f"configs/{doi_val.split('/')[-1]}.json"
+        p_cfg.write_text(
+            json.dumps({"root": "outputs/downloads", "env_file": ".env", "mode": "papers", "inputs": [doi_val]}),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(sys, "argv", ["pme", "--config", str(p_cfg), "download-run"])
+        assert cli.main() == 0
+        assert dispatched_ids[-1] != forbidden_id

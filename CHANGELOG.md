@@ -2,6 +2,15 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.22] - 2026-12-21
+
+### CLI 锁内续跑零写入、删除标志独立校验与历史匹配收紧（Fixed）
+- **CLI 续跑配置同步与恢复移入 `worker.lock` 内部**：`downloads/service.py` 的 `run()` 新增 `sync_cfg` 与 `resume_if_controlled` 参数，仅在成功取得任务级独占 `worker.lock` 后才同步预算、记入 `resume_settings` 事件并清除控制标志；若任务正在运行被拒（`already_running`），数据库任务状态、暂停指令、预算与事件表均保持零写入。
+- **独立执行 `include_assets` 与 `include_extracted` 删除保护**：`service.delete_job()` 与 `service.clear_jobs()` 分别独立校验 V2 目录与已登记文献资产数，显式传 `include_assets=false` 时即便 `include_extracted=true` 也严格拒绝删除文献库索引。
+- **收紧历史默认配置匹配范围**：`cli.py` 在两个上限均省略时仅匹配实际发布过的默认组合 `((200, 200), (5, 20))`（不再跨代组合 `5/200` 或 `200/20`），且 `service.create()` 匹配历史默认签名时排除 `status='cancelled'` 的已取消任务。
+
+---
+
 ## [0.3.21] - 2026-12-21
 
 ### 右键删除菜单捕获与防浏览器缓存修复（Fixed）
