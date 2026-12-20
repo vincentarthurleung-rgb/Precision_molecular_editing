@@ -103,7 +103,10 @@ def create_app(config_path):
 
     @app.get("/", response_class=HTMLResponse)
     def index():
-        return Path(__file__).with_name("ui.html").read_text()
+        return HTMLResponse(
+            Path(__file__).with_name("ui.html").read_text(encoding="utf-8"),
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/healthz")
     def health():
@@ -318,11 +321,11 @@ def create_app(config_path):
 
     @app.get("/workbench.js")
     def workbench_script():
-        return FileResponse(Path(__file__).with_name("workbench.js"), media_type="application/javascript")
+        return FileResponse(Path(__file__).with_name("workbench.js"), media_type="application/javascript", headers={"Cache-Control": "no-store"})
 
     @app.get("/workbench.css")
     def workbench_style():
-        return FileResponse(Path(__file__).with_name("workbench.css"), media_type="text/css")
+        return FileResponse(Path(__file__).with_name("workbench.css"), media_type="text/css", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/overview")
     def overview():

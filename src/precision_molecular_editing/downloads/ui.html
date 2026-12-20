@@ -720,26 +720,28 @@ async function refreshJobs(){
   $('#jobs-list-pane').hidden=false;$('#job-detail').hidden=true;
   let [jobs,ready]=await Promise.all([api('/api/jobs'),api('/api/v2/eligible-jobs')]);
   $('#stats').innerHTML=[['任务总数',jobs.length],['处理中',jobs.filter(j=>j.status==='running').length],['需要处理',jobs.filter(j=>!['running','queued','complete','cancelled'].includes(j.status)).length]].map(([label,n])=>`<div class="stat"><b>${n}</b><span>${label}</span></div>`).join('');
-  $('#job-list').innerHTML=jobs.length?`<table><thead><tr><th>任务</th><th>创建时间</th><th>状态</th><th></th></tr></thead><tbody>${jobs.map(j=>`<tr data-job-row="${esc(j.id)}" title="右键可删除此任务"><td><a href="#" data-job="${j.id}"><strong>${j.id}</strong></a><small>${esc(j.topic||j.error||'')}</small></td><td>${esc(new Date(j.created_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))}</td><td>${badge(j.status)}${ready.some(x=>x.jid===j.id)?' <button class="plain" data-extract="'+esc(j.id)+'">清单就绪 → 提取</button>':''}</td><td style="text-align:right"><button data-job="${j.id}">查看详情 →</button></td></tr>`).join('')}</tbody></table>`:'<div class="empty">还没有任务。从论文清单或研究主题开始。</div>';
+  $('#job-list').innerHTML=jobs.length?`<table><thead><tr><th>任务</th><th>创建时间</th><th>状态</th><th></th></tr></thead><tbody>${jobs.map(j=>`<tr data-job-row="${esc(j.id)}" title="右键可删除此任务"><td><a href="#" data-job="${j.id}"><strong>${j.id}</strong></a><small>${esc(j.topic||j.error||'')}</small></td><td>${esc(new Date(j.created_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))}</td><td>${badge(j.status)}${ready.some(x=>x.jid===j.id)?' <button class="plain" data-extract="'+esc(j.id)+'">清单就绪 → 提取</button>':''}</td><td style="text-align:right;white-space:nowrap"><button data-job="${j.id}">查看详情 →</button> <button class="plain" data-del-job="${esc(j.id)}" title="删除此任务">删除</button></td></tr>`).join('')}</tbody></table>`:'<div class="empty">还没有任务。从论文清单或研究主题开始。</div>';
   document.querySelectorAll('[data-job]').forEach(n=>n.onclick=safely(async e=>{e.preventDefault();await openJobDetail(n.dataset.job)}));
   document.querySelectorAll('[data-extract]').forEach(b=>b.onclick=()=>{batchId=b.dataset.extract;switchView('extract')});
-  document.querySelectorAll('#job-list tbody tr[data-job-row]').forEach(tr=>{
-   tr.oncontextmenu=e=>{
-    e.preventDefault();
-    ctxJobId=tr.dataset.jobRow;
-    const menu=$('#job-ctx-menu');
-    menu.hidden=false;
-    const mw=menu.offsetWidth||170,mh=menu.offsetHeight||90;
-    const x=Math.min(e.clientX,window.innerWidth-mw-10);
-    const y=Math.min(e.clientY,window.innerHeight-mh-10);
-    menu.style.left=Math.max(8,x)+'px';
-    menu.style.top=Math.max(8,y)+'px';
-   };
-  });
+  document.querySelectorAll('[data-del-job]').forEach(b=>b.onclick=safely(async e=>{e.stopPropagation();await deleteSingleJob(b.dataset.delJob)}));
  }catch(e){toast(e.message)}
 }
 let ctxJobId=null;
 function hideJobCtxMenu(){ctxJobId=null;$('#job-ctx-menu').hidden=true}
+document.addEventListener('contextmenu',e=>{
+ const tr=e.target&&e.target.closest?e.target.closest('#job-list tbody tr[data-job-row]'):null;
+ if(!tr)return;
+ e.preventDefault();
+ e.stopPropagation();
+ ctxJobId=tr.dataset.jobRow;
+ const menu=$('#job-ctx-menu');
+ menu.hidden=false;
+ const mw=menu.offsetWidth||170,mh=menu.offsetHeight||90;
+ const x=Math.min(e.clientX,window.innerWidth-mw-10);
+ const y=Math.min(e.clientY,window.innerHeight-mh-10);
+ menu.style.left=Math.max(8,x)+'px';
+ menu.style.top=Math.max(8,y)+'px';
+},true);
 document.addEventListener('click',e=>{if(!e.target.closest('#job-ctx-menu'))hideJobCtxMenu()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')hideJobCtxMenu()});
 window.addEventListener('scroll',hideJobCtxMenu,true);
@@ -747,8 +749,7 @@ $('#ctx-open-job').onclick=safely(async()=>{
  const id=ctxJobId;hideJobCtxMenu();
  if(id)await openJobDetail(id);
 });
-$('#ctx-delete-job').onclick=safely(async()=>{
- const id=ctxJobId;hideJobCtxMenu();
+async function deleteSingleJob(id){
  if(!id)return;
  if(!confirm(`确定删除任务 ${id} 吗？`))return;
  try{
@@ -769,6 +770,10 @@ $('#ctx-delete-job').onclick=safely(async()=>{
  await refreshJobs();
  if(typeof overview==='function')await overview();
  toast(`已删除任务 ${id}`);
+}
+$('#ctx-delete-job').onclick=safely(async()=>{
+ const id=ctxJobId;hideJobCtxMenu();
+ await deleteSingleJob(id);
 });
 $('#refresh').onclick=refreshJobs;
 $('#clear-jobs').onclick=safely(async()=>{
@@ -1122,5 +1127,5 @@ async function refreshConflicts(){
  }
 }
 $('#reload-conflicts').onclick=safely(refreshConflicts);
-loadSettings().catch(e=>toast(e.message));setInterval(async()=>{if(currentView==='jobs'&&!polling&&!document.querySelector('.paper-choice:checked')){polling=true;try{await refreshJobs()}finally{polling=false}}},4000);
+loadSettings().catch(e=>toast(e.message));setInterval(async()=>{if(currentView==='jobs'&&!polling&&!ctxJobId&&!document.querySelector('.paper-choice:checked')){polling=true;try{await refreshJobs()}finally{polling=false}}},4000);
 </script><script src="/workbench.js"></script></body></html>
