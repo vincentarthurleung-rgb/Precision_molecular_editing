@@ -111,6 +111,14 @@ class Store:
     def update_paper(self, pid, data, status):
         self.execute("UPDATE papers SET data=?,status=?,updated_at=? WHERE id=?", (encode(data), status, now(), pid))
 
+    def decide_in_tx(self, con, paper_id, job_id, data, result, *, selected, status, timestamp, event="triage_decision"):
+        con.execute("UPDATE papers SET data=?,selected=?,status=?,updated_at=? WHERE id=?",
+                    (encode(data), int(selected), status, timestamp, paper_id))
+        con.execute("INSERT OR REPLACE INTO triage_decisions VALUES(?,?,?)",
+                    (paper_id, result["status"], timestamp))
+        con.execute("INSERT INTO events(job_id,paper_id,time,stage,data) VALUES(?,?,?,?,?)",
+                    (job_id, paper_id, timestamp, event, encode(result)))
+
     def decide(self, paper, result, *, selected, status, event="triage_decision"):
         data = dict(paper["data"])
         previous = data.get("triage", {})
@@ -119,12 +127,8 @@ class Store:
             data["pre_triage"] = previous
         timestamp = now()
         with self.connect() as con:
-            con.execute("UPDATE papers SET data=?,selected=?,status=?,updated_at=? WHERE id=?",
-                        (encode(data), int(selected), status, timestamp, paper["id"]))
-            con.execute("INSERT OR REPLACE INTO triage_decisions VALUES(?,?,?)",
-                        (paper["id"], result["status"], timestamp))
-            con.execute("INSERT INTO events(job_id,paper_id,time,stage,data) VALUES(?,?,?,?,?)",
-                        (paper["job_id"], paper["id"], timestamp, event, encode(result)))
+            self.decide_in_tx(con, paper["id"], paper["job_id"], data, result,
+                              selected=selected, status=status, timestamp=timestamp, event=event)
 
     def event(self, jid, stage, data, pid=None):
         self.execute("INSERT INTO events(job_id,paper_id,time,stage,data) VALUES(?,?,?,?,?)", (jid, pid, now(), stage, encode(data)))

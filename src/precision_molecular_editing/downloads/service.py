@@ -118,6 +118,12 @@ class Interrupted(Exception):
     pass
 
 
+class ConcurrentDuplicateJobError(RuntimeError):
+    def __init__(self, existing_jid: str):
+        super().__init__(existing_jid)
+        self.existing_jid = existing_jid
+
+
 class Service:
     def __init__(self, cfg, *, network_factory=Network, browser_factory=Browser):
         self.cfg, self.store = cfg, Store(cfg["root"])
@@ -294,7 +300,7 @@ class Service:
             "existing": existing_rows[0] if existing_rows else None,
         }
 
-    def commit_prepared_create(self, prepared, jid, *, update_existing=True):
+    def commit_prepared_create(self, prepared, jid, *, update_existing=True, expect_new=False):
         """Atomically persist a new or reused job and its papers in one SQLite transaction."""
         import uuid
         cfg = prepared["cfg"]
@@ -306,7 +312,15 @@ class Service:
             existing = con.execute("SELECT id,status,config FROM jobs WHERE signature=?", (signature,)).fetchone()
             if existing:
                 target_jid = existing["id"]
+                if expect_new and target_jid != jid:
+                    raise ConcurrentDuplicateJobError(target_jid)
                 existing_cfg = json.loads(existing["config"])
+                if existing["status"] == "running":
+                    con.execute("UPDATE jobs SET status='queued',updated_at=? WHERE id=?", (ts, target_jid))
+                    con.execute(
+                        "INSERT INTO events(job_id,time,stage,data) VALUES(?,?,?,?)",
+                        (target_jid, ts, "stale_running_recovered", encode({"reason": "resubmitted_without_live_worker"})),
+                    )
                 if update_existing and existing_cfg != cfg:
                     con.execute("UPDATE jobs SET config=?,updated_at=? WHERE id=?", (encode(cfg), ts, target_jid))
                     con.execute(
@@ -383,17 +397,16 @@ class Service:
                             pre = pdata["pre_triage"]
                             pdata["triage"] = pre
                             new_status = "queued" if retry_download else "gate_pending"
-                            con.execute(
-                                "UPDATE papers SET data=?,status=?,selected=1,updated_at=? WHERE id=?",
-                                (encode(pdata), new_status, ts, prow["id"]),
-                            )
-                            con.execute(
-                                "INSERT INTO triage_decisions(paper_id,stage,decision,reason,payload,created_at) VALUES(?,?,?,?,?,?)",
-                                (prow["id"], "triage_recheck_requested", pre["status"], pre["reason"], encode(pre), ts),
-                            )
-                            con.execute(
-                                "INSERT INTO events(job_id,time,stage,data) VALUES(?,?,?,?)",
-                                (jid, ts, "triage_recheck_requested", encode({"paper_id": prow["id"], "status": pre["status"], "code": pre["code"]})),
+                            self.store.decide_in_tx(
+                                con,
+                                prow["id"],
+                                jid,
+                                pdata,
+                                pre,
+                                selected=True,
+                                status=new_status,
+                                timestamp=ts,
+                                event="triage_recheck_requested",
                             )
                             changed = False
                     elif pstatus == "queued" and pdata.get("attempted_urls"):

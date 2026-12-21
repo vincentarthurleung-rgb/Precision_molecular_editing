@@ -2,6 +2,15 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.26] - 2026-12-21
+
+### 全文待核对续跑表字段、并发新建 ID 一致性与残留 running 恢复修复（Fixed）
+- **修复四种 `post_borderline` 状态网页续跑报 HTTP 500**：`downloads/store.py` 抽取共享事务方法 `Store.decide_in_tx()`，`Store.decide()` 与 `Service.commit_resume()` 共用 `triage_decisions(paper_id, status, updated_at)` 三列 `INSERT OR REPLACE` 与 `events` 写入，彻底修复 `missing_paper`、`missing_si`、`model_disabled`、`invalid_model_result` 续跑报错。
+- **修复多进程并发创建相同任务返回不存在 ID**：`Service.commit_prepared_create()` 在 `expect_new=True` 下检测到另一进程已抢先写入同签名任务时抛出 `ConcurrentDuplicateJobError`，`POST /api/jobs` 中止本次派发并清理临时目录后按真实任务 ID 重试持锁复用，绝不返回无效 ID。
+- **修复异常退出残留 `running` 导致重复提交不派发**：`POST /api/jobs` 改以本进程活跃 Future 与跨进程 `worker.lock` 判定任务是否真正在运行；若无存活工作进程则将残留 `running` 标记恢复为 `queued`（记录 `stale_running_recovered` 事件）并正常派发执行。
+
+---
+
 ## [0.3.25] - 2026-12-21
 
 ### 统一新建/勾选/继续的门控派发、单事务提交与即时锁释放（Fixed）

@@ -1907,3 +1907,77 @@ def test_create_handoff_submit_rollback_atomic_resume_and_saturated_pool_select(
         assert client2.post(f"/api/jobs/{jid_sel}/select", json={"paper_ids": [pid_sel]}).status_code == 200
     finally:
         blocker.set()
+
+
+def test_post_borderline_web_resume_concurrent_create_and_stale_running_recovery(tmp_path, monkeypatch):
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env","max_papers":0,"max_results":0}', encoding="utf-8")
+
+    dispatched = []
+
+    def stub_run(self, jid, **kw):
+        dispatched.append(jid)
+        self._release_worker_lock(kw.get("worker_lock"))
+        return {"id": jid, "status": "complete"}
+
+    monkeypatch.setattr(Service, "run", stub_run)
+    app = create_app(cfg_path)
+    client = TestClient(app)
+
+    # 1. All 4 post_borderline codes (missing_paper, missing_si, model_disabled, invalid_model_result) resume cleanly (200).
+    jid = app.state.service.create(
+        inputs=["10.1038/pb-1", "10.1038/pb-2", "10.1038/pb-3", "10.1038/pb-4"],
+        mode="papers",
+    )
+    codes = ["missing_paper", "missing_si", "model_disabled", "invalid_model_result"]
+    papers = app.state.service.store.papers(jid)
+    pre = {"status": "pre_auto_approved", "code": "high_confidence", "reason": "ok"}
+    for p, code in zip(papers, codes):
+        app.state.service.store.decide(p, pre, selected=True, status="queued")
+        p_fresh = app.state.service.store.paper(p["id"])
+        app.state.service.store.decide(
+            p_fresh,
+            {"status": "post_borderline", "code": code, "reason": code},
+            selected=False,
+            status="partial",
+        )
+    r_res = client.post(f"/api/jobs/{jid}/resume")
+    assert r_res.status_code == 200
+    by_doi = {p["data"]["doi"]: p for p in app.state.service.store.papers(jid)}
+    assert by_doi["10.1038/pb-1"]["status"] == "queued" and by_doi["10.1038/pb-1"]["selected"] == 1
+    assert by_doi["10.1038/pb-2"]["status"] == "queued" and by_doi["10.1038/pb-2"]["selected"] == 1
+    assert by_doi["10.1038/pb-3"]["status"] == "gate_pending" and by_doi["10.1038/pb-3"]["selected"] == 1
+    assert by_doi["10.1038/pb-4"]["status"] == "gate_pending" and by_doi["10.1038/pb-4"]["selected"] == 1
+
+    # 2. Concurrent create race: another process inserts the same signature between prepare_create and commit_prepared_create.
+    real_commit = Service.commit_prepared_create
+    race_state = {"injected": False, "real_jid": None}
+
+    def racing_commit(self, prepared, pre_jid, **kw):
+        if not race_state["injected"] and kw.get("expect_new"):
+            race_state["injected"] = True
+            other = Service(dl_config.load(cfg_path))
+            race_state["real_jid"] = other.create(inputs=["10.1038/race-dup"], mode="papers")
+        return real_commit(self, prepared, pre_jid, **kw)
+
+    monkeypatch.setattr(Service, "commit_prepared_create", racing_commit)
+    r_race = client.post("/api/jobs", json={"mode": "papers", "inputs": ["10.1038/race-dup"]})
+    assert r_race.status_code == 200
+    assert r_race.json()["id"] == race_state["real_jid"]
+    assert client.get(f"/api/jobs/{race_state['real_jid']}").status_code == 200
+    monkeypatch.setattr(Service, "commit_prepared_create", real_commit)
+
+    # 3. Stale 'running' status (no live worker, no lock) MUST recover and dispatch on resubmit.
+    dispatched.clear()
+    jid_stale = app.state.service.create(inputs=["10.1038/stale-run"], mode="papers")
+    app.state.service.store.update_job(jid_stale, "running")
+    r_stale = client.post("/api/jobs", json={"mode": "papers", "inputs": ["10.1038/stale-run"]})
+    assert r_stale.status_code == 200
+    assert r_stale.json()["id"] == jid_stale
+    assert jid_stale in dispatched
+    assert any(e["stage"] == "stale_running_recovered" for e in app.state.service.store.events(jid_stale))
