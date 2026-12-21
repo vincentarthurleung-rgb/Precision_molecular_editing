@@ -1981,3 +1981,60 @@ def test_post_borderline_web_resume_concurrent_create_and_stale_running_recovery
     assert r_stale.json()["id"] == jid_stale
     assert jid_stale in dispatched
     assert any(e["stage"] == "stale_running_recovered" for e in app.state.service.store.events(jid_stale))
+
+
+def test_cli_retry_flag_and_recover_stale_running_endpoint(tmp_path, monkeypatch):
+    import fcntl
+    import sys
+    from precision_molecular_editing import cli
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env","max_papers":0,"max_results":0}', encoding="utf-8")
+
+    # 1. CLI --retry transitions all 4 post_borderline codes via commit_resume; omitting --retry leaves them untouched.
+    svc = Service(dl_config.load(cfg_path))
+    jid = svc.create(inputs=["10.1038/cr-1", "10.1038/cr-2", "10.1038/cr-3", "10.1038/cr-4"], mode="papers")
+    codes = ["missing_paper", "missing_si", "model_disabled", "invalid_model_result"]
+    pre = {"status": "pre_auto_approved", "code": "high_confidence", "reason": "ok"}
+    for p, code in zip(svc.store.papers(jid), codes):
+        svc.store.decide(p, pre, selected=True, status="queued")
+        pf = svc.store.paper(p["id"])
+        svc.store.decide(pf, {"status": "post_borderline", "code": code, "reason": code}, selected=False, status="partial")
+
+    monkeypatch.setattr(Service, "_run", lambda self, j, d: {"id": j, "status": "complete"})
+    # Without --retry: papers remain selected=0 / partial.
+    monkeypatch.setattr(sys, "argv", ["pme", "--config", str(cfg_path), "download-run", "--job-id", jid])
+    assert cli.main() == 0
+    assert all(p["selected"] == 0 for p in svc.store.papers(jid))
+
+    # With --retry: missing_paper/missing_si -> queued, model_disabled/invalid_model_result -> gate_pending.
+    monkeypatch.setattr(sys, "argv", ["pme", "--config", str(cfg_path), "download-run", "--job-id", jid, "--retry"])
+    assert cli.main() == 0
+    by_doi = {p["data"]["doi"]: p for p in svc.store.papers(jid)}
+    assert by_doi["10.1038/cr-1"]["status"] == "queued" and by_doi["10.1038/cr-1"]["selected"] == 1
+    assert by_doi["10.1038/cr-2"]["status"] == "queued" and by_doi["10.1038/cr-2"]["selected"] == 1
+    assert by_doi["10.1038/cr-3"]["status"] == "gate_pending" and by_doi["10.1038/cr-3"]["selected"] == 1
+    assert by_doi["10.1038/cr-4"]["status"] == "gate_pending" and by_doi["10.1038/cr-4"]["selected"] == 1
+
+    # 2. POST /api/jobs/{jid}/recover-stale rejects live worker.lock (409), recovers stale running -> paused (200), unblocking delete.
+    app = create_app(cfg_path)
+    client = TestClient(app)
+    jid_s = app.state.service.create(inputs=["10.1038/stale-rec"], mode="papers")
+    app.state.service.store.update_job(jid_s, "running")
+    job_dir = app.state.service.store.root / "jobs" / jid_s
+    job_dir.mkdir(parents=True, exist_ok=True)
+    with (job_dir / "worker.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert client.post(f"/api/jobs/{jid_s}/recover-stale").status_code == 409
+
+    # Lock released (crashed worker): delete still blocked while running, recover-stale turns it paused, then delete succeeds.
+    assert client.delete(f"/api/jobs/{jid_s}").status_code == 409
+    r_rec = client.post(f"/api/jobs/{jid_s}/recover-stale")
+    assert r_rec.status_code == 200
+    assert r_rec.json() == {"recovered": True, "id": jid_s, "status": "paused"}
+    assert client.delete(f"/api/jobs/{jid_s}").status_code == 200

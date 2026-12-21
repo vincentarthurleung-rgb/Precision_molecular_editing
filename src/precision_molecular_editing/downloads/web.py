@@ -345,6 +345,13 @@ def create_app(config_path):
     def eligible(jid: str):
         return service.eligible_manifest(jid)
 
+    @app.post("/api/jobs/{jid}/recover-stale")
+    def recover_stale_job(jid: str):
+        with updater.maintenance_lock(PROJECT):
+            if futures.get(jid) and not futures[jid].done():
+                raise updater.UpdateBlockedError("该任务仍在本服务后台线程中运行，无法作为中断任务恢复")
+            return service.recover_stale_running(jid)
+
     @app.post("/api/jobs/{jid}/{action}")
     def action(jid: str, action: str):
         with updater.task_admission_lock(PROJECT):

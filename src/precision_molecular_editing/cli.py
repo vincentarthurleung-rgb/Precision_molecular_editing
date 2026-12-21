@@ -29,6 +29,7 @@ def main():
     sub.add_parser("download-dry-run")
     dl_run = sub.add_parser("download-run")
     dl_run.add_argument("--job-id", help="指定已有下载任务 ID 直接续跑")
+    dl_run.add_argument("--retry", action="store_true", help="显式重试失败、部分完成或待全文复核的论文")
     for name in ("source-dry-run", "source-index", "source-extract", "source-export", "source-integrate", "source-run"):
         sub.add_parser(name)
     for name in ("workflow-dry-run", "workflow-index", "workflow-extract", "workflow-export", "workflow-integrate", "workflow-run", "workflow-catalog-gaps", "workflow-production-run", "workflow-production-dry-run", "workflow-track-gaps"):
@@ -97,13 +98,14 @@ def main():
             try:
                 with updater.operation_lock(dl_config.PROJECT):
                     service = Service(cfg)
+                    retry_flag = bool(getattr(args, "retry", False))
                     if getattr(args, "job_id", None):
                         jid = args.job_id
                         service.store.job(jid)
-                        result = service.run(jid, sync_cfg=cfg, resume_if_controlled=True)
+                        result = service.run(jid, sync_cfg=cfg, resume_if_controlled=True, retry=retry_flag)
                     else:
                         jid = service.create(legacy_default_pairs=tuple(legacy_pairs), update_existing=False)
-                        result = service.run(jid, sync_cfg=cfg, resume_if_controlled=True)
+                        result = service.run(jid, sync_cfg=cfg, resume_if_controlled=True, retry=retry_flag)
             except (KeyError, ValueError, updater.UpdateBlockedError) as exc:
                 parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=False, indent=2))

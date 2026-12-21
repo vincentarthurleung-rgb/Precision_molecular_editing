@@ -2,6 +2,14 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.27] - 2026-12-21
+
+### CLI 显式重试入口与异常中断 running 状态安全恢复（Added / Fixed）
+- **为 CLI `download-run` 新增 `--retry` 参数并复用单事务 `commit_resume()`**：在持有 `worker.lock` 后统一按网页端 `resume` 逻辑重试失败、部分完成及全部四种 `post_borderline`（`missing_paper` / `missing_si` → `queued`，`model_disabled` / `invalid_model_result` → `gate_pending`）；未传 `--retry` 时保持默认“继续下一批”行为。
+- **新增 `POST /api/jobs/{jid}/recover-stale` 与 `Service.recover_stale_running()`**：在跨进程独占维护锁 `maintenance_lock()` 内核验无活跃后台线程且成功取得 `worker.lock` 后，允许人工将异常退出残留的 `running` 任务安全转为 `paused`（若仍有存活工作进程持锁则返回 HTTP `409`），从而解除对删除、清空与在线更新的阻塞而不自动误删任务。
+
+---
+
 ## [0.3.26] - 2026-12-21
 
 ### 全文待核对续跑表字段、并发新建 ID 一致性与残留 running 恢复修复（Fixed）

@@ -541,7 +541,34 @@ class Service:
                 self._release_worker_lock(wlock)
         return {"deleted": True, "id": jid, "removed_asset_records": asset_count}
 
-    def run(self, jid, *, sync_cfg=None, resume_if_controlled=False, worker_lock=None):
+    def recover_stale_running(self, jid):
+        """Transition a crashed/abandoned running job to paused after verifying worker.lock is free."""
+        from .. import updater
+        row = self.store.job(jid)
+        if row["status"] != "running":
+            return {"recovered": False, "id": jid, "status": row["status"]}
+        lock = self._acquire_worker_lock(jid)
+        if lock is None:
+            raise updater.UpdateBlockedError("该任务正由存活的工作进程执行中，无法作为中断任务恢复")
+        try:
+            ts = now()
+            with self.store.connect() as con:
+                con.execute("BEGIN IMMEDIATE")
+                cur = con.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()
+                if not cur:
+                    raise KeyError("任务不存在")
+                if cur["status"] != "running":
+                    return {"recovered": False, "id": jid, "status": cur["status"]}
+                con.execute("UPDATE jobs SET status='paused',control='pause',updated_at=? WHERE id=?", (ts, jid))
+                con.execute(
+                    "INSERT INTO events(job_id,time,stage,data) VALUES(?,?,?,?)",
+                    (jid, ts, "stale_running_recovered", encode({"reason": "manual_stale_recovery"})),
+                )
+            return {"recovered": True, "id": jid, "status": "paused"}
+        finally:
+            self._release_worker_lock(lock)
+
+    def run(self, jid, *, sync_cfg=None, resume_if_controlled=False, retry=False, worker_lock=None):
         from .. import updater
         from . import config as dl_config
         directory = self.store.root / "jobs" / jid
@@ -553,25 +580,28 @@ class Service:
                     lock = self._acquire_worker_lock(jid)
                     if lock is None:
                         return {"id": jid, "status": "already_running"}
-                if sync_cfg is not None:
-                    existing_job = self.store.job(jid)
-                    updated_cfg = dict(existing_job["config"])
-                    for key in dl_config.public_settings(sync_cfg):
-                        updated_cfg[key] = sync_cfg[key]
-                    if updated_cfg != existing_job["config"]:
-                        self.store.execute(
-                            "UPDATE jobs SET config=?,updated_at=? WHERE id=?",
-                            (encode(updated_cfg), now(), jid),
-                        )
-                        self.store.event(jid, "resume_settings", {
-                            "max_papers": updated_cfg["max_papers"],
-                            "max_results": updated_cfg["max_results"],
-                            "max_calls": updated_cfg["max_calls"],
-                            "max_total_tokens": updated_cfg["max_total_tokens"],
-                            "agent_enabled": updated_cfg["agent_enabled"],
-                        })
-                if resume_if_controlled and self.store.job(jid)["control"]:
-                    self.control(jid, "resume")
+                if retry:
+                    self.commit_resume(jid, "resume", settings_source=sync_cfg)
+                else:
+                    if sync_cfg is not None:
+                        existing_job = self.store.job(jid)
+                        updated_cfg = dict(existing_job["config"])
+                        for key in dl_config.public_settings(sync_cfg):
+                            updated_cfg[key] = sync_cfg[key]
+                        if updated_cfg != existing_job["config"]:
+                            self.store.execute(
+                                "UPDATE jobs SET config=?,updated_at=? WHERE id=?",
+                                (encode(updated_cfg), now(), jid),
+                            )
+                            self.store.event(jid, "resume_settings", {
+                                "max_papers": updated_cfg["max_papers"],
+                                "max_results": updated_cfg["max_results"],
+                                "max_calls": updated_cfg["max_calls"],
+                                "max_total_tokens": updated_cfg["max_total_tokens"],
+                                "agent_enabled": updated_cfg["agent_enabled"],
+                            })
+                    if resume_if_controlled and self.store.job(jid)["control"]:
+                        self.control(jid, "resume")
                 return self._run(jid, directory)
         finally:
             self._release_worker_lock(lock)
