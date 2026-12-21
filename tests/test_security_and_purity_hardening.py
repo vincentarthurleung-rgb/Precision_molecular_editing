@@ -1754,3 +1754,55 @@ def test_clear_jobs_requires_explicit_include_assets_independently_of_include_ex
     assert r3.status_code == 200
     assert r3.json()["removed_jobs"] == 2
     assert client.get("/api/jobs").json() == []
+
+
+def test_select_delete_clear_respect_worker_lock_and_pool_submit_failure_rolls_back(tmp_path, monkeypatch):
+    import fcntl
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env","max_papers":0,"max_results":0}', encoding="utf-8")
+
+    app = create_app(cfg_path)
+    client = TestClient(app, raise_server_exceptions=False)
+    jid = app.state.service.create(topic="skeletal editing C-O", mode="topic")
+    p1 = app.state.service.store.add_paper(jid, "doi:10.1038/sel-1", {"doi": "10.1038/sel-1", "si_urls": []}, selected=False)
+    p2 = app.state.service.store.add_paper(jid, "doi:10.1038/sel-2", {"doi": "10.1038/sel-2", "si_urls": []}, selected=False)
+    app.state.service.store.update_job(jid, "awaiting_selection")
+
+    # 1. While external worker holds worker.lock: select, delete, and clear MUST all return 409 with zero mutations.
+    job_dir = app.state.service.store.root / "jobs" / jid
+    job_dir.mkdir(parents=True, exist_ok=True)
+    with (job_dir / "worker.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert client.post(f"/api/jobs/{jid}/select", json={"paper_ids": [p1]}).status_code == 409
+        assert client.delete(f"/api/jobs/{jid}").status_code == 409
+        assert client.post("/api/jobs/clear").status_code == 409
+        assert app.state.service.store.job(jid)["status"] == "awaiting_selection"
+        assert all(not p["selected"] for p in app.state.service.store.papers(jid))
+
+    # 2. If pool.submit fails during resume, job status, control, config, and events MUST remain untouched and lock released.
+    app.state.service.control(jid, "pause")
+    app.state.service.cfg["max_papers"] = 3
+    events_before = len(app.state.service.store.events(jid))
+
+    def broken_submit(self, *args, **kwargs):
+        raise RuntimeError("simulated executor shutdown")
+
+    monkeypatch.setattr(ThreadPoolExecutor, "submit", broken_submit)
+    resp = client.post(f"/api/jobs/{jid}/resume")
+    assert resp.status_code == 500
+    after = app.state.service.store.job(jid)
+    assert after["status"] == "paused"
+    assert after["control"] == "pause"
+    assert after["config"]["max_papers"] == 0
+    assert len(app.state.service.store.events(jid)) == events_before
+    # Lock must have been released on submit failure.
+    probe = app.state.service._acquire_worker_lock(jid)
+    assert probe is not None
+    app.state.service._release_worker_lock(probe)

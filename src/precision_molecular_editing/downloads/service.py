@@ -134,6 +134,18 @@ class Service:
             lock.close()
             return None
 
+    def _try_lock_existing_worker(self, jid):
+        lock_path = self.store.root.resolve() / "jobs" / jid / "worker.lock"
+        if not lock_path.exists():
+            return "none"
+        lock = lock_path.open("a")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except BlockingIOError:
+            lock.close()
+            return None
+
     @staticmethod
     def _release_worker_lock(lock):
         if lock is None:
@@ -272,43 +284,59 @@ class Service:
 
     def clear_jobs(self, *, include_extracted: bool = False, include_assets: bool = False):
         import shutil
+        from .. import updater
         jobs_dir = self.store.root.resolve() / "jobs"
         if jobs_dir.is_symlink():
             raise ValueError("任务目录为符号链接，请先核对存储位置")
         summary = {"removed_jobs": 0, "skipped_extracted": 0, "skipped_assets": 0, "cleanup_errors": []}
-        with self.store.connect() as con:
-            con.execute("BEGIN IMMEDIATE")
-            assets = {r[0] for r in con.execute(
-                "SELECT DISTINCT p.job_id FROM papers p JOIN assets a ON p.id=a.paper_id")}
-            for row in con.execute("SELECT id FROM jobs").fetchall():
-                jid = row["id"]
-                child = jobs_dir / jid
-                if not re.fullmatch(r"[a-zA-Z0-9_-]+", jid) or child.is_symlink():
-                    summary["cleanup_errors"].append(f"{jid}: 请核对任务目录")
-                    continue
-                if not include_extracted and (child / "extraction_v2").exists():
-                    summary["skipped_extracted"] += 1
-                    continue
-                if jid in assets and not include_assets:
-                    summary["skipped_assets"] += 1
-                    continue
-                # Retain the DB registration on I/O failure so the same action can retry.
-                try:
-                    if child.exists():
-                        shutil.rmtree(child)
-                except OSError as exc:
-                    summary["cleanup_errors"].append(f"{jid}: {type(exc).__name__}")
-                    continue
-                con.execute("DELETE FROM triage_decisions WHERE paper_id IN (SELECT id FROM papers WHERE job_id=?)", (jid,))
-                con.execute("DELETE FROM events WHERE job_id=?", (jid,))
-                con.execute("DELETE FROM assets WHERE paper_id IN (SELECT id FROM papers WHERE job_id=?)", (jid,))
-                con.execute("DELETE FROM papers WHERE job_id=?", (jid,))
-                con.execute("DELETE FROM jobs WHERE id=?", (jid,))
-                summary["removed_jobs"] += 1
+        held_locks = []
+        try:
+            with self.store.connect() as con:
+                con.execute("BEGIN IMMEDIATE")
+                assets = {r[0] for r in con.execute(
+                    "SELECT DISTINCT p.job_id FROM papers p JOIN assets a ON p.id=a.paper_id")}
+                rows = con.execute("SELECT id FROM jobs").fetchall()
+                eligible = []
+                for row in rows:
+                    jid = row["id"]
+                    child = jobs_dir / jid
+                    if not re.fullmatch(r"[a-zA-Z0-9_-]+", jid) or child.is_symlink():
+                        summary["cleanup_errors"].append(f"{jid}: 请核对任务目录")
+                        continue
+                    if not include_extracted and (child / "extraction_v2").exists():
+                        summary["skipped_extracted"] += 1
+                        continue
+                    if jid in assets and not include_assets:
+                        summary["skipped_assets"] += 1
+                        continue
+                    wlock = self._try_lock_existing_worker(jid)
+                    if wlock is None:
+                        raise updater.UpdateBlockedError("当前仍有任务正由其他进程持锁执行或交接中，请等待完成后再清空")
+                    if wlock != "none":
+                        held_locks.append(wlock)
+                    eligible.append((jid, child))
+                for jid, child in eligible:
+                    # Retain the DB registration on I/O failure so the same action can retry.
+                    try:
+                        if child.exists():
+                            shutil.rmtree(child)
+                    except OSError as exc:
+                        summary["cleanup_errors"].append(f"{jid}: {type(exc).__name__}")
+                        continue
+                    con.execute("DELETE FROM triage_decisions WHERE paper_id IN (SELECT id FROM papers WHERE job_id=?)", (jid,))
+                    con.execute("DELETE FROM events WHERE job_id=?", (jid,))
+                    con.execute("DELETE FROM assets WHERE paper_id IN (SELECT id FROM papers WHERE job_id=?)", (jid,))
+                    con.execute("DELETE FROM papers WHERE job_id=?", (jid,))
+                    con.execute("DELETE FROM jobs WHERE id=?", (jid,))
+                    summary["removed_jobs"] += 1
+        finally:
+            for lock in held_locks:
+                self._release_worker_lock(lock)
         return summary
 
     def delete_job(self, jid, *, include_extracted: bool = False, include_assets: bool = False):
         import shutil
+        from .. import updater
         if not isinstance(jid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", jid):
             raise ValueError("无效的任务 ID")
         jobs_dir = self.store.root.resolve() / "jobs"
@@ -317,26 +345,34 @@ class Service:
         child = jobs_dir / jid
         if child.is_symlink():
             raise ValueError("任务目录为符号链接，已拒绝删除")
-        with self.store.connect() as con:
-            con.execute("BEGIN IMMEDIATE")
-            row = con.execute("SELECT id FROM jobs WHERE id=?", (jid,)).fetchone()
-            if not row:
-                raise KeyError("任务不存在")
-            if not include_extracted and (child / "extraction_v2").exists():
-                raise ValueError("该任务已包含 V2 提取/审阅/导出数据，如需强制删除请再次确认")
-            asset_count = con.execute(
-                "SELECT COUNT(*) FROM assets a JOIN papers p ON a.paper_id=p.id WHERE p.job_id=?",
-                (jid,),
-            ).fetchone()[0]
-            if not include_assets and asset_count > 0:
-                raise ValueError(f"该任务已登记 {asset_count} 个已下载/导入的文献文件；删除将移除文献库索引（原文件保留在 files/ 目录），如需删除请再次确认")
-            if child.exists():
-                shutil.rmtree(child)
-            con.execute("DELETE FROM triage_decisions WHERE paper_id IN (SELECT id FROM papers WHERE job_id=?)", (jid,))
-            con.execute("DELETE FROM events WHERE job_id=?", (jid,))
-            con.execute("DELETE FROM assets WHERE paper_id IN (SELECT id FROM papers WHERE job_id=?)", (jid,))
-            con.execute("DELETE FROM papers WHERE job_id=?", (jid,))
-            con.execute("DELETE FROM jobs WHERE id=?", (jid,))
+        wlock = None
+        try:
+            with self.store.connect() as con:
+                con.execute("BEGIN IMMEDIATE")
+                row = con.execute("SELECT id FROM jobs WHERE id=?", (jid,)).fetchone()
+                if not row:
+                    raise KeyError("任务不存在")
+                wlock = self._try_lock_existing_worker(jid)
+                if wlock is None:
+                    raise updater.UpdateBlockedError("该任务正由其他进程持锁执行或交接中，请等待完成后再删除")
+                if not include_extracted and (child / "extraction_v2").exists():
+                    raise ValueError("该任务已包含 V2 提取/审阅/导出数据，如需强制删除请再次确认")
+                asset_count = con.execute(
+                    "SELECT COUNT(*) FROM assets a JOIN papers p ON a.paper_id=p.id WHERE p.job_id=?",
+                    (jid,),
+                ).fetchone()[0]
+                if not include_assets and asset_count > 0:
+                    raise ValueError(f"该任务已登记 {asset_count} 个已下载/导入的文献文件；删除将移除文献库索引（原文件保留在 files/ 目录），如需删除请再次确认")
+                if child.exists():
+                    shutil.rmtree(child)
+                con.execute("DELETE FROM triage_decisions WHERE paper_id IN (SELECT id FROM papers WHERE job_id=?)", (jid,))
+                con.execute("DELETE FROM events WHERE job_id=?", (jid,))
+                con.execute("DELETE FROM assets WHERE paper_id IN (SELECT id FROM papers WHERE job_id=?)", (jid,))
+                con.execute("DELETE FROM papers WHERE job_id=?", (jid,))
+                con.execute("DELETE FROM jobs WHERE id=?", (jid,))
+        finally:
+            if wlock not in (None, "none"):
+                self._release_worker_lock(wlock)
         return {"deleted": True, "id": jid, "removed_asset_records": asset_count}
 
     def run(self, jid, *, sync_cfg=None, resume_if_controlled=False, worker_lock=None):

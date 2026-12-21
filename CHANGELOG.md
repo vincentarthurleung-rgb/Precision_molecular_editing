@@ -2,6 +2,15 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.24] - 2026-12-21
+
+### 统一勾选、删除、清空的任务锁互斥与派发失败零写入（Fixed）
+- **候选勾选纳入 `worker.lock` 独占保护**：`downloads/web.py` 的 `POST /api/jobs/{jid}/select` 在修改勾选前校验运行态并独占获取 `worker.lock`，冲突返回 HTTP `409` 且零论文/状态改写；成功后通过门控派发持锁交接给工作线程。
+- **单删与批量清空检查并持有 `worker.lock`**：`service.delete_job()` 与 `service.clear_jobs()` 通过 `_try_lock_existing_worker()` 非阻塞校验并持有目标任务锁，即便多进程并发请求落入网页派发交接窗口也会返回 HTTP `409` 阻止误删。
+- **门控派发消除线程池提交失败后的脏状态**：`downloads/web.py` 新增 `dispatch_gated()`，先提交带 `threading.Event` 门控的后台任务再执行数据库提交；若 `pool.submit()` 失败，立即释放 `worker.lock` 且任务状态、暂停指令、预算配置和事件表均保持零写入。
+
+---
+
 ## [0.3.23] - 2026-12-21
 
 ### 统一网页/CLI 任务锁交接与批量清空资产保护（Fixed）

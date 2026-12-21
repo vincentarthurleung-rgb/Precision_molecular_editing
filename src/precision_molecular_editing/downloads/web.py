@@ -106,6 +106,32 @@ def create_app(config_path):
             # Config snapshots are persisted per job; worker ownership is also locked on disk.
             _submit()
 
+    def dispatch_gated(jid, worker_lock, commit_fn):
+        """Schedule worker FIRST with a gate so pool.submit failure causes zero DB mutations."""
+        import threading
+        ready = threading.Event()
+        abort = {"flag": False}
+
+        def _gated_run():
+            ready.wait()
+            if abort["flag"]:
+                service._release_worker_lock(worker_lock)
+                return {"id": jid, "status": "aborted"}
+            return service.run(jid, worker_lock=worker_lock)
+
+        try:
+            futures[jid] = pool.submit(_gated_run)
+        except Exception:
+            service._release_worker_lock(worker_lock)
+            raise
+        try:
+            commit_fn()
+        except Exception:
+            abort["flag"] = True
+            ready.set()
+            raise
+        ready.set()
+
     @app.get("/", response_class=HTMLResponse)
     def index():
         return HTMLResponse(
@@ -230,8 +256,15 @@ def create_app(config_path):
     async def select(jid: str, request: Request):
         ids = (await request.json()).get("paper_ids", [])
         with updater.task_admission_lock(PROJECT):
-            service.select(jid, ids)
-            dispatch(jid, lock_held=True)
+            if futures.get(jid) and not futures[jid].done():
+                raise updater.UpdateBlockedError("该任务正在运行中，请等待完成或暂停后再修改勾选")
+            job_row = service.store.job(jid)
+            if job_row["status"] == "running":
+                raise updater.UpdateBlockedError("该任务正在运行中，请等待完成或暂停后再修改勾选")
+            worker_lock = service._acquire_worker_lock(jid)
+            if worker_lock is None:
+                raise updater.UpdateBlockedError("该任务正由其他进程执行中，请等待完成后再修改勾选")
+            dispatch_gated(jid, worker_lock, lambda: service.select(jid, ids))
         return {"selected": len(ids)}
 
     @app.get("/api/triage/borderline")
@@ -263,17 +296,16 @@ def create_app(config_path):
                 worker_lock = service._acquire_worker_lock(jid)
                 if worker_lock is None:
                     raise updater.UpdateBlockedError("该任务正由其他进程执行中，请等待当前进程结束后再继续")
-                try:
+
+                def _commit_resume():
                     service.control(jid, action)
                     job_cfg = service.store.job(jid)["config"]
                     for key in public_settings(service.cfg):
                         job_cfg[key] = service.cfg[key]
                     service.store.execute("UPDATE jobs SET config=? WHERE id=?", (json.dumps(job_cfg), jid))
                     service.store.event(jid, "resume_settings", {k: job_cfg[k] for k in ("max_calls", "max_total_tokens", "agent_enabled")})
-                    dispatch(jid, lock_held=True, worker_lock=worker_lock)
-                    worker_lock = None
-                finally:
-                    service._release_worker_lock(worker_lock)
+
+                dispatch_gated(jid, worker_lock, _commit_resume)
             else:
                 service.control(jid, action)
         return {"action": action}
