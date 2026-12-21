@@ -267,20 +267,173 @@ class Service:
         if control:
             raise Interrupted(control)
 
-    def select(self, jid, ids):
-        if self.store.job(jid)["config"].get("triage", {}).get("enabled"):
+    def prepare_create(self, inputs=None, topic=None, mode=None, triage=None):
+        """Validate create payload and inspect existing job WITHOUT writing to SQLite."""
+        cfg = dict(self.cfg)
+        if triage is not None or "triage" in cfg:
+            cfg["triage"] = triage_profile(triage if triage is not None else cfg["triage"])
+        if inputs is not None:
+            cfg["inputs"] = inputs
+        if topic is not None:
+            cfg["topic"] = topic.strip()
+        if mode:
+            cfg["mode"] = mode
+        if cfg["mode"] not in ("papers", "topic") or not isinstance(cfg["inputs"], list):
+            raise ValueError("mode 必须为papers/topic，inputs必须为数组")
+        if cfg["mode"] == "topic" and not cfg["topic"]:
+            raise ValueError("请输入检索主题")
+        if cfg["mode"] == "papers" and not cfg["inputs"]:
+            raise ValueError("请输入至少一篇论文")
+        identified = dict(identify(v) for v in cfg["inputs"])
+        signature = hashlib.sha256(encode(cfg).encode()).hexdigest()
+        existing_rows = self.store.query("SELECT id,status,config FROM jobs WHERE signature=?", (signature,))
+        return {
+            "cfg": cfg,
+            "identified": identified,
+            "signature": signature,
+            "existing": existing_rows[0] if existing_rows else None,
+        }
+
+    def commit_prepared_create(self, prepared, jid, *, update_existing=True):
+        """Atomically persist a new or reused job and its papers in one SQLite transaction."""
+        import uuid
+        cfg = prepared["cfg"]
+        identified = prepared["identified"]
+        signature = prepared["signature"]
+        ts = now()
+        with self.store.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            existing = con.execute("SELECT id,status,config FROM jobs WHERE signature=?", (signature,)).fetchone()
+            if existing:
+                target_jid = existing["id"]
+                existing_cfg = json.loads(existing["config"])
+                if update_existing and existing_cfg != cfg:
+                    con.execute("UPDATE jobs SET config=?,updated_at=? WHERE id=?", (encode(cfg), ts, target_jid))
+                    con.execute(
+                        "INSERT INTO events(job_id,time,stage,data) VALUES(?,?,?,?)",
+                        (
+                            target_jid,
+                            ts,
+                            "resubmit_settings",
+                            encode({
+                                "max_papers": cfg["max_papers"],
+                                "max_results": cfg["max_results"],
+                                "max_calls": cfg["max_calls"],
+                                "max_total_tokens": cfg["max_total_tokens"],
+                                "agent_enabled": cfg["agent_enabled"],
+                            }),
+                        ),
+                    )
+            else:
+                target_jid = jid
+                con.execute(
+                    "INSERT INTO jobs(id,signature,created_at,updated_at,status,config,inputs) VALUES(?,?,?,?,?,?,?)",
+                    (target_jid, signature, ts, ts, "queued", encode(cfg), encode(list(identified.values()))),
+                )
+            if cfg["mode"] == "papers":
+                selected = not cfg.get("triage", {}).get("enabled")
+                status = "queued" if selected else "candidate"
+                for key, data in identified.items():
+                    pid = uuid.uuid5(uuid.NAMESPACE_URL, target_jid + ":" + key).hex[:20]
+                    con.execute(
+                        "INSERT OR IGNORE INTO papers VALUES(?,?,?,?,?,?,?)",
+                        (pid, target_jid, key, encode(data), status, int(selected), ts),
+                    )
+        return target_jid
+
+    def commit_resume(self, jid, action, *, settings_source=None):
+        """Atomically update control, paper retry states, job config, and events in one SQLite transaction."""
+        from .config import public_settings
+        if action not in ("resume", "continue"):
+            raise ValueError("无效操作")
+        ts = now()
+        with self.store.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
+            if not row:
+                raise KeyError("任务不存在")
+            job_cfg = json.loads(row["config"])
+            if settings_source is not None:
+                for key in public_settings(settings_source):
+                    job_cfg[key] = settings_source[key]
+            con.execute(
+                "UPDATE jobs SET control='',status='queued',config=?,updated_at=? WHERE id=?",
+                (encode(job_cfg), ts, jid),
+            )
+            if action == "resume":
+                retryable = {"blocked", "waiting_model", "failed", "budget_stopped", "unavailable", "partial"}
+                paper_rows = con.execute("SELECT * FROM papers WHERE job_id=? ORDER BY rowid", (jid,)).fetchall()
+                for prow in paper_rows:
+                    pdata = json.loads(prow["data"])
+                    pstatus = prow["status"]
+                    pselected = prow["selected"]
+                    changed = False
+                    if pselected and pstatus in retryable:
+                        pdata["retry_requested"] = True
+                        pdata["attempted_urls"] = []
+                        pstatus = "queued"
+                        changed = True
+                    decision = pdata.get("triage", {})
+                    if decision.get("status") == "post_borderline" and pdata.get("pre_triage"):
+                        retry_download = decision["code"] in ("missing_paper", "missing_si")
+                        retry_gate = decision["code"] in ("model_disabled", "invalid_model_result")
+                        if retry_download or retry_gate:
+                            pdata["retry_requested"] = True
+                            pdata["attempted_urls"] = []
+                            pre = pdata["pre_triage"]
+                            pdata["triage"] = pre
+                            new_status = "queued" if retry_download else "gate_pending"
+                            con.execute(
+                                "UPDATE papers SET data=?,status=?,selected=1,updated_at=? WHERE id=?",
+                                (encode(pdata), new_status, ts, prow["id"]),
+                            )
+                            con.execute(
+                                "INSERT INTO triage_decisions(paper_id,stage,decision,reason,payload,created_at) VALUES(?,?,?,?,?,?)",
+                                (prow["id"], "triage_recheck_requested", pre["status"], pre["reason"], encode(pre), ts),
+                            )
+                            con.execute(
+                                "INSERT INTO events(job_id,time,stage,data) VALUES(?,?,?,?)",
+                                (jid, ts, "triage_recheck_requested", encode({"paper_id": prow["id"], "status": pre["status"], "code": pre["code"]})),
+                            )
+                            changed = False
+                    elif pstatus == "queued" and pdata.get("attempted_urls"):
+                        pdata["attempted_urls"] = []
+                        changed = True
+                    if changed:
+                        con.execute(
+                            "UPDATE papers SET data=?,status=?,updated_at=? WHERE id=?",
+                            (encode(pdata), pstatus, ts, prow["id"]),
+                        )
+            con.execute(
+                "INSERT INTO events(job_id,time,stage,data) VALUES(?,?,?,?)",
+                (jid, ts, "control", encode({"action": action})),
+            )
+            if settings_source is not None:
+                con.execute(
+                    "INSERT INTO events(job_id,time,stage,data) VALUES(?,?,?,?)",
+                    (jid, ts, "resume_settings", encode({k: job_cfg[k] for k in ("max_calls", "max_total_tokens", "agent_enabled")})),
+                )
+
+    def validate_select(self, jid, ids):
+        job = self.store.job(jid)
+        if job["config"].get("triage", {}).get("enabled"):
             raise ValueError("筛选任务请通过边界待确认进行裁决")
         known = {p["id"] for p in self.store.papers(jid)}
         if not ids or not set(ids).issubset(known):
             raise ValueError("请选择本任务内的候选论文")
-        max_p = self.store.job(jid)["config"]["max_papers"]
+        max_p = job["config"]["max_papers"]
         if max_p > 0 and len(ids) > max_p:
             raise ValueError("超过本批论文预算")
+
+    def select(self, jid, ids):
+        self.validate_select(jid, ids)
+        ts = now()
         with self.store.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
             con.execute("UPDATE papers SET selected=0 WHERE job_id=?", (jid,))
             for pid in ids:
                 con.execute("UPDATE papers SET selected=1,status=CASE WHEN status='candidate' THEN 'queued' ELSE status END WHERE id=?", (pid,))
-        self.store.update_job(jid, "queued")
+            con.execute("UPDATE jobs SET status='queued',error='',updated_at=? WHERE id=?", (ts, jid))
 
     def clear_jobs(self, *, include_extracted: bool = False, include_assets: bool = False):
         import shutil

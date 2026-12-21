@@ -1806,3 +1806,104 @@ def test_select_delete_clear_respect_worker_lock_and_pool_submit_failure_rolls_b
     probe = app.state.service._acquire_worker_lock(jid)
     assert probe is not None
     app.state.service._release_worker_lock(probe)
+
+
+def test_create_handoff_submit_rollback_atomic_resume_and_saturated_pool_select(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    monkeypatch.setattr("precision_molecular_editing.downloads.web.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env","max_papers":0,"max_results":0}', encoding="utf-8")
+
+    # 1. pool.submit failure on POST /api/jobs leaves zero DB rows and zero job directories.
+    app = create_app(cfg_path)
+    client = TestClient(app, raise_server_exceptions=False)
+    real_submit = ThreadPoolExecutor.submit
+
+    def fail_submit(self, *args, **kwargs):
+        raise RuntimeError("pool rejected")
+
+    monkeypatch.setattr(ThreadPoolExecutor, "submit", fail_submit)
+    r_fail = client.post("/api/jobs", json={"mode": "papers", "inputs": ["10.1038/new-fail"]})
+    assert r_fail.status_code == 500
+    assert app.state.service.store.query("SELECT id FROM jobs") == []
+    assert app.state.service.store.query("SELECT id FROM papers") == []
+    jobs_root = app.state.service.store.root / "jobs"
+    assert not jobs_root.exists() or list(jobs_root.iterdir()) == []
+    monkeypatch.setattr(ThreadPoolExecutor, "submit", real_submit)
+
+    # 2. New job holds worker.lock across handoff so concurrent delete returns 409.
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_run(self, jid, **kw):
+        entered.set()
+        release.wait(timeout=5)
+        self._release_worker_lock(kw.get("worker_lock"))
+        return {"id": jid, "status": "complete"}
+
+    monkeypatch.setattr(Service, "run", slow_run)
+    r_new = client.post("/api/jobs", json={"mode": "papers", "inputs": ["10.1038/handoff-new"]})
+    assert r_new.status_code == 200
+    new_jid = r_new.json()["id"]
+    assert entered.wait(timeout=3)
+    # Independent Service instance (simulating second process) must get UpdateBlockedError on delete_job.
+    other_svc = Service(dl_config.load(cfg_path))
+    with pytest.raises(updater.UpdateBlockedError):
+        other_svc.delete_job(new_jid)
+    release.set()
+
+    # 3. Mid-transaction failure during resume_settings event rolls back control, status, config, and events.
+    jid_res = app.state.service.create(inputs=["10.1038/tx-resume"], mode="papers")
+    app.state.service.control(jid_res, "pause")
+    app.state.service.cfg["max_papers"] = 3
+    events_before = len(app.state.service.store.events(jid_res))
+    app.state.service.store.execute(
+        "CREATE TRIGGER fail_resume_settings BEFORE INSERT ON events "
+        "WHEN NEW.stage='resume_settings' BEGIN SELECT RAISE(ABORT, 'simulated event write failure'); END"
+    )
+    try:
+        r_tx = client.post(f"/api/jobs/{jid_res}/resume")
+        assert r_tx.status_code == 500
+        row = app.state.service.store.job(jid_res)
+        assert row["status"] == "paused"
+        assert row["control"] == "pause"
+        assert row["config"]["max_papers"] == 0
+        assert len(app.state.service.store.events(jid_res)) == events_before
+    finally:
+        app.state.service.store.execute("DROP TRIGGER IF EXISTS fail_resume_settings")
+
+    # 4. Saturated thread pool + invalid empty select does NOT hold worker.lock; immediate valid select succeeds (200).
+    blocker = threading.Event()
+    started_count = {"n": 0}
+    started_ev = threading.Event()
+
+    def block_worker(self, jid, **kw):
+        started_count["n"] += 1
+        if started_count["n"] >= 2:
+            started_ev.set()
+        blocker.wait(timeout=5)
+        self._release_worker_lock(kw.get("worker_lock"))
+        return {"id": jid, "status": "complete"}
+
+    monkeypatch.setattr(Service, "run", block_worker)
+    app2 = create_app(cfg_path)
+    client2 = TestClient(app2, raise_server_exceptions=False)
+    try:
+        client2.post("/api/jobs", json={"mode": "papers", "inputs": ["10.1038/sat-1"]})
+        client2.post("/api/jobs", json={"mode": "papers", "inputs": ["10.1038/sat-2"]})
+        assert started_ev.wait(timeout=3)
+
+        jid_sel = app2.state.service.create(topic="skeletal editing sat", mode="topic")
+        pid_sel = app2.state.service.store.add_paper(jid_sel, "doi:10.1038/sat-3", {"doi": "10.1038/sat-3", "si_urls": []}, selected=False)
+        app2.state.service.store.update_job(jid_sel, "awaiting_selection")
+
+        assert client2.post(f"/api/jobs/{jid_sel}/select", json={"paper_ids": []}).status_code == 400
+        assert client2.post(f"/api/jobs/{jid_sel}/select", json={"paper_ids": [pid_sel]}).status_code == 200
+    finally:
+        blocker.set()

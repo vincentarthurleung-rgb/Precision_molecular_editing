@@ -2,6 +2,15 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.25] - 2026-12-21
+
+### 统一新建/勾选/继续的门控派发、单事务提交与即时锁释放（Fixed）
+- **统一新建与复用任务入口到门控持锁派发**：`downloads/service.py` 新增 `prepare_create()` 与单事务 `commit_prepared_create()`，`downloads/web.py` 的 `POST /api/jobs` 在写库前即预分配/获取任务 ID 并持有 `worker.lock` 通过 `dispatch_gated()` 交接给工作线程；彻底消除新建交接空窗被其他进程误删的竞争，且线程池拒绝提交时自动清理临时目录并保持数据库零记录残留。
+- **单 SQLite 事务提交 `resume` / `continue` 与 `select`**：新增 `service.commit_resume()`（将控制命令、状态、论文重试标记、预算配置及控制/预算事件纳入同一 `BEGIN IMMEDIATE` 事务）并将 `service.select()` 的论文勾选与任务状态更新合并为单事务，任一步写入失败均完整回滚。
+- **参数前置校验 + 排队任务同步取消释放锁**：`POST /api/jobs/{jid}/select` 在抢锁与排队前先执行 `service.validate_select()`；同时 `dispatch_gated()` 在提交阶段失败时同步调用 `fut.cancel()` 并立即释放 `worker.lock`，线程池满载时无效请求绝不会暂时占锁阻塞后续有效重试。
+
+---
+
 ## [0.3.24] - 2026-12-21
 
 ### 统一勾选、删除、清空的任务锁互斥与派发失败零写入（Fixed）

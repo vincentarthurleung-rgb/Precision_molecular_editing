@@ -106,29 +106,53 @@ def create_app(config_path):
             # Config snapshots are persisted per job; worker ownership is also locked on disk.
             _submit()
 
-    def dispatch_gated(jid, worker_lock, commit_fn):
-        """Schedule worker FIRST with a gate so pool.submit failure causes zero DB mutations."""
+    def dispatch_gated(jid, worker_lock, commit_fn, *, cleanup_dir=None):
+        """Schedule worker FIRST with a gate so pool.submit failure causes zero DB mutations,
+        and cancel/release synchronously if commit_fn fails while queued."""
+        import shutil
         import threading
         ready = threading.Event()
         abort = {"flag": False}
+        lock_state = {"released": False}
+        state_mu = threading.Lock()
+
+        def _release_once():
+            with state_mu:
+                if lock_state["released"]:
+                    return
+                lock_state["released"] = True
+            service._release_worker_lock(worker_lock)
+            if cleanup_dir is not None and abort["flag"]:
+                shutil.rmtree(cleanup_dir, ignore_errors=True)
 
         def _gated_run():
             ready.wait()
             if abort["flag"]:
-                service._release_worker_lock(worker_lock)
+                _release_once()
                 return {"id": jid, "status": "aborted"}
+            with state_mu:
+                lock_state["released"] = True
             return service.run(jid, worker_lock=worker_lock)
 
         try:
-            futures[jid] = pool.submit(_gated_run)
+            fut = pool.submit(_gated_run)
         except Exception:
-            service._release_worker_lock(worker_lock)
+            abort["flag"] = True
+            _release_once()
             raise
+        futures[jid] = fut
         try:
             commit_fn()
         except Exception:
             abort["flag"] = True
             ready.set()
+            if fut.cancel():
+                if futures.get(jid) is fut:
+                    futures.pop(jid, None)
+                _release_once()
+            else:
+                if futures.get(jid) is fut:
+                    futures.pop(jid, None)
             raise
         ready.set()
 
@@ -223,15 +247,42 @@ def create_app(config_path):
 
     @app.post("/api/jobs")
     async def create(request: Request):
+        import uuid
         data = await request.json()
         if set(data) - {"inputs", "topic", "mode", "triage"}:
             raise ValueError("无效任务字段")
         if len(json.dumps(data)) > 100000:
             raise ValueError("任务输入过大")
         with updater.task_admission_lock(PROJECT):
-            active_ids = {k for k, f in futures.items() if not f.done()}
-            jid = service.create(**data, active_job_ids=active_ids)
-            dispatch(jid, lock_held=True)
+            prepared = service.prepare_create(**data)
+            existing = prepared["existing"]
+            if existing is not None:
+                jid = existing["id"]
+                existing_cfg = json.loads(existing["config"])
+                active_ids = {k for k, f in futures.items() if not f.done()}
+                is_running = existing["status"] == "running" or jid in active_ids
+                if is_running and existing_cfg != prepared["cfg"]:
+                    raise updater.UpdateBlockedError("相同任务正在使用不同预算或配置运行，请等待完成或先暂停后再重新提交")
+                if is_running:
+                    return {"id": jid}
+                worker_lock = service._acquire_worker_lock(jid)
+                if worker_lock is None:
+                    if existing_cfg != prepared["cfg"]:
+                        raise updater.UpdateBlockedError("相同任务正由其他进程执行中，请等待完成后再重新提交")
+                    return {"id": jid}
+                dispatch_gated(jid, worker_lock, lambda: service.commit_prepared_create(prepared, jid, update_existing=True))
+                return {"id": jid}
+            jid = uuid.uuid4().hex[:16]
+            cleanup_dir = service.store.root / "jobs" / jid
+            worker_lock = service._acquire_worker_lock(jid)
+            if worker_lock is None:
+                raise updater.UpdateBlockedError("任务目录锁定失败，请重试")
+            dispatch_gated(
+                jid,
+                worker_lock,
+                lambda: service.commit_prepared_create(prepared, jid, update_existing=True),
+                cleanup_dir=cleanup_dir,
+            )
         return {"id": jid}
 
     @app.get("/api/jobs/{jid}")
@@ -261,6 +312,8 @@ def create_app(config_path):
             job_row = service.store.job(jid)
             if job_row["status"] == "running":
                 raise updater.UpdateBlockedError("该任务正在运行中，请等待完成或暂停后再修改勾选")
+            # Validate inputs BEFORE acquiring worker.lock or queuing on the thread pool.
+            service.validate_select(jid, ids)
             worker_lock = service._acquire_worker_lock(jid)
             if worker_lock is None:
                 raise updater.UpdateBlockedError("该任务正由其他进程执行中，请等待完成后再修改勾选")
@@ -296,16 +349,11 @@ def create_app(config_path):
                 worker_lock = service._acquire_worker_lock(jid)
                 if worker_lock is None:
                     raise updater.UpdateBlockedError("该任务正由其他进程执行中，请等待当前进程结束后再继续")
-
-                def _commit_resume():
-                    service.control(jid, action)
-                    job_cfg = service.store.job(jid)["config"]
-                    for key in public_settings(service.cfg):
-                        job_cfg[key] = service.cfg[key]
-                    service.store.execute("UPDATE jobs SET config=? WHERE id=?", (json.dumps(job_cfg), jid))
-                    service.store.event(jid, "resume_settings", {k: job_cfg[k] for k in ("max_calls", "max_total_tokens", "agent_enabled")})
-
-                dispatch_gated(jid, worker_lock, _commit_resume)
+                dispatch_gated(
+                    jid,
+                    worker_lock,
+                    lambda: service.commit_resume(jid, action, settings_source=service.cfg),
+                )
             else:
                 service.control(jid, action)
         return {"action": action}
