@@ -590,11 +590,14 @@ class Service:
 
     def _run(self, jid, directory):
         cfg = self.store.job(jid)["config"]
-        agent = Agent(directory, cfg)
         event = lambda stage, data: self.store.event(jid, stage, data)
-        net = self.network_factory(cfg, event)
-        browser = self.browser_factory(directory / "browser", cfg, event)
+        agent = None
+        net = None
+        browser = None
         try:
+            agent = Agent(directory, cfg)
+            net = self.network_factory(cfg, event)
+            browser = self.browser_factory(directory / "browser", cfg, event)
             self.checkpoint(jid)
             self.store.update_job(jid, "running")
             smart = cfg.get("triage", {}).get("enabled")
@@ -681,10 +684,13 @@ class Service:
             self.store.update_job(jid, "budget_stopped" if "model_" in str(exc) or "dispatch" in str(exc) else "failed", str(exc)[:500])
             event("job_failed", {"error_type": type(exc).__name__, "reason": str(exc)[:500]})
         finally:
-            browser.close()
-            net.close()
+            if browser is not None:
+                browser.close()
+            if net is not None:
+                net.close()
             self.export(jid)
-            atomic_write_json(directory / "model_usage.json", agent.stats())
+            if agent is not None:
+                atomic_write_json(directory / "model_usage.json", agent.stats())
         return self.report(jid, agent)
 
     def _screen(self, jid, cfg, net, browser, agent, event):

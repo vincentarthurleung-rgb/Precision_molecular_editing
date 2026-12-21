@@ -2088,3 +2088,64 @@ def test_cli_ordinary_resume_does_not_retry_and_rolls_back_atomically_on_write_e
         assert len(svc.store.events(jid)) == events_before
     finally:
         svc.store.execute("DROP TRIGGER IF EXISTS fail_cli_resume_ev")
+
+
+def test_corrupted_model_ledger_marks_job_failed_without_leaving_queued_or_blocking_updates(tmp_path, monkeypatch):
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg = dl_config.validate(
+        {
+            "root": str(tmp_path / "outputs/downloads"),
+            "env_file": str(tmp_path / ".env"),
+            "mode": "papers",
+            "inputs": ["10.1038/corrupt-ledger"],
+        }
+    )
+    svc = Service(cfg)
+    jid = svc.create()
+    svc.control(jid, "pause")
+    job_dir = svc.store.root / "jobs" / jid
+    ledger_path = job_dir / "agent_v1" / "model_ledger.json"
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    # Corrupt the model call ledger before CLI ordinary resume initializes Agent.
+    corrupt_bytes = b"{corrupted-ledger"
+    ledger_path.write_bytes(corrupt_bytes)
+
+    res = svc.run(jid, sync_cfg=cfg, resume_if_controlled=True)
+    assert res["status"] == "failed"
+    row = svc.store.job(jid)
+    assert row["status"] == "failed"
+    assert row["error"]
+    assert ledger_path.read_bytes() == corrupt_bytes
+    assert any(e["stage"] == "job_failed" for e in svc.store.events(jid))
+    # Must NOT block updates after initialization failure.
+    updater.ensure_no_running_jobs(service=svc)
+
+    # Also verify web/browser_factory init failure closes already-created net and marks job failed.
+    closed = []
+
+    class FakeNet:
+        def close(self):
+            closed.append("net")
+
+    def failing_browser(*_a, **_k):
+        raise RuntimeError("simulated browser init failure")
+
+    cfg2 = dl_config.validate(
+        {
+            "root": str(tmp_path / "outputs/downloads"),
+            "env_file": str(tmp_path / ".env"),
+            "mode": "papers",
+            "inputs": ["10.1038/browser-init-fail"],
+        }
+    )
+    svc2 = Service(cfg2, network_factory=lambda *_a, **_k: FakeNet(), browser_factory=failing_browser)
+    jid2 = svc2.create()
+    assert jid2 != jid
+    res2 = svc2.run(jid2)
+    assert res2["status"] == "failed"
+    assert svc2.store.job(jid2)["status"] == "failed"
+    assert "simulated browser init failure" in (svc2.store.job(jid2)["error"] or "")
+    assert closed == ["net"]
+    updater.ensure_no_running_jobs(service=svc2)
