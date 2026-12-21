@@ -4,7 +4,9 @@ import fcntl
 import hashlib
 import io
 import json
+import os
 import re
+import uuid
 import zipfile
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit
@@ -233,40 +235,51 @@ class Service:
         return jid
 
     def control(self, jid, action):
+        from .. import updater
         if action not in ("pause", "resume", "continue", "cancel"):
             raise ValueError("无效操作")
-        self.store.job(jid)
-        self.store.execute("UPDATE jobs SET control=?,updated_at=? WHERE id=?", ("" if action in ("resume", "continue") else action, now(), jid))
-        if action == "continue":
-            # Advance the next batch without re-queuing partial/failed papers and without
-            # clearing retry_requested on already-attempted papers so fresh papers always run first.
-            self.store.update_job(jid, "queued")
-        elif action == "resume":
-            retryable = {"blocked", "waiting_model", "failed", "budget_stopped", "unavailable", "partial"}
-            for p in self.store.papers(jid):
-                if p["selected"] and p["status"] in retryable:
-                    p["data"]["retry_requested"] = True
-                    p["data"]["attempted_urls"] = []
-                    self.store.update_paper(p["id"], p["data"], "queued")
-                decision = p["data"].get("triage", {})
-                if decision.get("status") == "post_borderline" and p["data"].get("pre_triage"):
-                    retry_download = decision["code"] in ("missing_paper", "missing_si")
-                    retry_gate = decision["code"] in ("model_disabled", "invalid_model_result")
-                    if retry_download or retry_gate:
-                        p["data"]["retry_requested"] = True
-                        p["data"]["attempted_urls"] = []
-                        self.store.decide(p, p["data"]["pre_triage"], selected=True,
-                                          status="queued" if retry_download else "gate_pending",
-                                          event="triage_recheck_requested")
-                elif p["status"] == "queued" and p["data"].get("attempted_urls"):
-                    p["data"]["attempted_urls"] = []
-                    self.store.update_paper(p["id"], p["data"], "queued")
-            self.store.update_job(jid, "queued")
-        elif action == "cancel":
-            self.store.update_job(jid, "cancelled")
-        else:
-            self.store.update_job(jid, "paused")
-        self.store.event(jid, "control", {"action": action})
+        if action in ("resume", "continue"):
+            self.commit_resume(jid, action)
+            return
+        ts = now()
+        with self.store.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT status,control FROM jobs WHERE id=?", (jid,)).fetchone()
+            if not row:
+                raise KeyError("任务不存在")
+            cur_status = row["status"]
+            if cur_status in ("complete", "cancelled"):
+                verb = "暂停" if action == "pause" else "取消"
+                raise updater.UpdateBlockedError(f"任务已处于 {cur_status} 状态，无法{verb}")
+            new_status = "cancelled" if action == "cancel" else "paused"
+            con.execute(
+                "UPDATE jobs SET control=?,status=?,updated_at=? WHERE id=?",
+                (action, new_status, ts, jid),
+            )
+            con.execute(
+                "INSERT INTO events(job_id,time,stage,data) VALUES(?,?,?,?)",
+                (jid, ts, "control", encode({"action": action})),
+            )
+
+    def _finalize_job_status(self, jid, target_status, error="", *, respect_control=True):
+        """Atomically publish the final job status while respecting any latest pause/cancel intent."""
+        ts = now()
+        with self.store.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT status,control FROM jobs WHERE id=?", (jid,)).fetchone()
+            if not row:
+                raise KeyError("任务不存在")
+            control = row["control"] or ""
+            final_status = target_status
+            if respect_control and control == "cancel":
+                final_status = "cancelled"
+            elif respect_control and control == "pause":
+                final_status = "paused"
+            con.execute(
+                "UPDATE jobs SET status=?,error=?,updated_at=? WHERE id=?",
+                (final_status, error, ts, jid),
+            )
+            return final_status
 
     def checkpoint(self, jid):
         control = self.store.job(jid)["control"]
@@ -594,6 +607,10 @@ class Service:
         agent = None
         net = None
         browser = None
+        target_status = None
+        primary_error = ""
+        respect_control = True
+        recorded_job_failed = False
         try:
             agent = Agent(directory, cfg)
             net = self.network_factory(cfg, event)
@@ -605,93 +622,130 @@ class Service:
                 self._screen(jid, cfg, net, browser, agent, event)
             elif cfg["mode"] == "topic" and not self.store.papers(jid):
                 self._search(jid, cfg, net, browser, agent)
-                self.store.update_job(jid, "awaiting_selection")
-                return self.report(jid, agent)
-            if not smart and cfg["mode"] == "topic" and not any(p["selected"] for p in self.store.papers(jid)):
-                self.store.update_job(jid, "awaiting_selection")
-                return self.report(jid, agent)
-            completed = 0
-            deferred = False
-            # Process never-attempted queued papers before previously attempted or retried papers
-            # so alternating retry/continue can never let an older paper jump ahead of fresh ones.
-            ordered_papers = [
-                p for _, p in sorted(
-                    enumerate(self.store.papers(jid)),
-                    key=lambda item: (
-                        1 if (item[1]["data"].get("retry_requested") or item[1]["data"].get("attempted_once")) else 0,
-                        item[0],
-                    ),
-                )
-            ]
-            for paper in ordered_papers:
-                if not paper["selected"]:
-                    continue
-                if smart and paper["data"]["triage"]["status"] not in ("pre_auto_approved", "human_approved"):
-                    continue
-                if not smart and paper["status"] in TERMINAL:
-                    if paper["status"] != "complete" or (self._has(paper["id"], "paper") and self._has(paper["id"], "si")):
+                target_status = "awaiting_selection"
+            if target_status is None and not smart and cfg["mode"] == "topic" and not any(p["selected"] for p in self.store.papers(jid)):
+                target_status = "awaiting_selection"
+            if target_status is None:
+                completed = 0
+                deferred = False
+                # Process never-attempted queued papers before previously attempted or retried papers
+                # so alternating retry/continue can never let an older paper jump ahead of fresh ones.
+                ordered_papers = [
+                    p for _, p in sorted(
+                        enumerate(self.store.papers(jid)),
+                        key=lambda item: (
+                            1 if (item[1]["data"].get("retry_requested") or item[1]["data"].get("attempted_once")) else 0,
+                            item[0],
+                        ),
+                    )
+                ]
+                for paper in ordered_papers:
+                    if not paper["selected"]:
                         continue
-                    paper["data"]["attempted_urls"] = []
-                    self.store.event(jid, "cached_file_missing_or_changed", {"paper_id": paper["id"]})
-                elif paper["status"] in ("blocked", "failed", "waiting_model", "budget_stopped"):
-                    # Only explicitly re-queued papers (via resume) are retried; continue skips prior failures.
-                    continue
-                if cfg["max_papers"] > 0 and completed >= cfg["max_papers"]:
-                    deferred = True
-                    break
-                changed_flags = bool(paper["data"].pop("retry_requested", None))
-                if not paper["data"].get("attempted_once"):
-                    paper["data"]["attempted_once"] = True
-                    changed_flags = True
-                if changed_flags:
-                    self.store.update_paper(paper["id"], paper["data"], paper["status"])
-                self.checkpoint(jid)
-                try:
-                    if not smart or paper["status"] not in ("complete", "gate_pending"):
-                        self._paper(jid, paper, cfg, net, browser, agent)
+                    if smart and paper["data"]["triage"]["status"] not in ("pre_auto_approved", "human_approved"):
+                        continue
+                    if not smart and paper["status"] in TERMINAL:
+                        if paper["status"] != "complete" or (self._has(paper["id"], "paper") and self._has(paper["id"], "si")):
+                            continue
+                        paper["data"]["attempted_urls"] = []
+                        self.store.event(jid, "cached_file_missing_or_changed", {"paper_id": paper["id"]})
+                    elif paper["status"] in ("blocked", "failed", "waiting_model", "budget_stopped"):
+                        # Only explicitly re-queued papers (via resume) are retried; continue skips prior failures.
+                        continue
+                    if cfg["max_papers"] > 0 and completed >= cfg["max_papers"]:
+                        deferred = True
+                        break
+                    changed_flags = bool(paper["data"].pop("retry_requested", None))
+                    if not paper["data"].get("attempted_once"):
+                        paper["data"]["attempted_once"] = True
+                        changed_flags = True
+                    if changed_flags:
+                        self.store.update_paper(paper["id"], paper["data"], paper["status"])
                     self.checkpoint(jid)
-                    if smart:
-                        current = self.store.paper(paper["id"])
-                        result = gate.evaluate(current["assets"], cfg["triage"], directory, agent)
-                        download_status = current["status"]
-                        if download_status == "gate_pending":
-                            download_status = "complete" if self._has(current["id"], "paper") and self._has(current["id"], "si") else "partial"
-                        self.store.decide(current, result, selected=False, status=download_status)
-                except Interrupted:
-                    raise
-                except WaitingModel as exc:
-                    self.store.update_paper(paper["id"], self.store.paper(paper["id"])["data"], "waiting_model")
-                    event("waiting_model", {"paper_id": paper["id"], "reason": str(exc)})
-                except Exception as exc:
-                    if "model_" in str(exc) or "dispatch" in str(exc):
-                        self.store.update_job(jid, "budget_stopped", str(exc))
-                        event("budget_stopped", {"reason": str(exc)})
-                        return self.report(jid, agent)
-                    self.store.update_paper(paper["id"], self.store.paper(paper["id"])["data"], "failed")
-                    event("paper_failed", {"paper_id": paper["id"], "error_type": type(exc).__name__, "reason": str(exc)[:500]})
-                completed += 1
-            states = {p["status"] for p in self.store.papers(jid) if p["selected"]}
-            status = "batch_limit" if deferred else "needs_attention" if states & {"blocked", "failed", "waiting_model", "needs_review", "partial", "unavailable"} else "complete"
-            if smart and not deferred and self.borderline(jid):
-                status = "needs_attention"
-            self.store.update_job(jid, status)
+                    try:
+                        if not smart or paper["status"] not in ("complete", "gate_pending"):
+                            self._paper(jid, paper, cfg, net, browser, agent)
+                        self.checkpoint(jid)
+                        if smart:
+                            current = self.store.paper(paper["id"])
+                            result = gate.evaluate(current["assets"], cfg["triage"], directory, agent)
+                            download_status = current["status"]
+                            if download_status == "gate_pending":
+                                download_status = "complete" if self._has(current["id"], "paper") and self._has(current["id"], "si") else "partial"
+                            self.store.decide(current, result, selected=False, status=download_status)
+                    except Interrupted:
+                        raise
+                    except WaitingModel as exc:
+                        self.store.update_paper(paper["id"], self.store.paper(paper["id"])["data"], "waiting_model")
+                        event("waiting_model", {"paper_id": paper["id"], "reason": str(exc)})
+                    except Exception as exc:
+                        if "model_" in str(exc) or "dispatch" in str(exc):
+                            target_status = "budget_stopped"
+                            primary_error = str(exc)[:500]
+                            respect_control = False
+                            event("budget_stopped", {"reason": primary_error})
+                            break
+                        self.store.update_paper(paper["id"], self.store.paper(paper["id"])["data"], "failed")
+                        event("paper_failed", {"paper_id": paper["id"], "error_type": type(exc).__name__, "reason": str(exc)[:500]})
+                    completed += 1
+                if target_status is None:
+                    states = {p["status"] for p in self.store.papers(jid) if p["selected"]}
+                    target_status = "batch_limit" if deferred else "needs_attention" if states & {"blocked", "failed", "waiting_model", "needs_review", "partial", "unavailable"} else "complete"
+                    if smart and not deferred and self.borderline(jid):
+                        target_status = "needs_attention"
         except AccessBlocked as exc:
             event("blocked", {"reason": exc.reason, "url": exc.url})
-            self.store.update_job(jid, "blocked", exc.reason)
+            target_status = "blocked"
+            primary_error = exc.reason[:500]
+            respect_control = False
         except Interrupted as exc:
-            self.store.update_job(jid, "cancelled" if str(exc) == "cancel" else "paused")
+            target_status = "cancelled" if str(exc) == "cancel" else "paused"
+            respect_control = True
         except Exception as exc:
-            self.store.update_job(jid, "budget_stopped" if "model_" in str(exc) or "dispatch" in str(exc) else "failed", str(exc)[:500])
-            event("job_failed", {"error_type": type(exc).__name__, "reason": str(exc)[:500]})
+            target_status = "budget_stopped" if "model_" in str(exc) or "dispatch" in str(exc) else "failed"
+            primary_error = str(exc)[:500]
+            respect_control = False
+            event("job_failed", {"error_type": type(exc).__name__, "reason": primary_error})
+            recorded_job_failed = True
         finally:
+            cleanup_errors = []
             if browser is not None:
-                browser.close()
+                try:
+                    browser.close()
+                except Exception as exc:
+                    cleanup_errors.append(f"browser.close: {type(exc).__name__}: {exc}")
             if net is not None:
-                net.close()
-            self.export(jid)
+                try:
+                    net.close()
+                except Exception as exc:
+                    cleanup_errors.append(f"net.close: {type(exc).__name__}: {exc}")
+            try:
+                self.export(jid)
+            except Exception as exc:
+                cleanup_errors.append(f"export: {type(exc).__name__}: {exc}")
             if agent is not None:
-                atomic_write_json(directory / "model_usage.json", agent.stats())
-        return self.report(jid, agent)
+                try:
+                    atomic_write_json(directory / "model_usage.json", agent.stats())
+                except Exception as exc:
+                    cleanup_errors.append(f"model_usage: {type(exc).__name__}: {exc}")
+            if cleanup_errors:
+                try:
+                    event("cleanup_error", {"errors": cleanup_errors})
+                except Exception:
+                    pass
+                combined_error = "; ".join(part for part in [primary_error, *cleanup_errors] if part)[:500]
+                if target_status in (None, "complete", "needs_attention", "batch_limit", "awaiting_selection"):
+                    target_status = "failed"
+                    respect_control = False
+                if not recorded_job_failed and target_status == "failed":
+                    try:
+                        event("job_failed", {"error_type": "CleanupOrPersistError", "reason": combined_error})
+                    except Exception:
+                        pass
+            else:
+                combined_error = primary_error
+            self._finalize_job_status(jid, target_status or "failed", combined_error, respect_control=respect_control)
+        return self.report(jid)
 
     def _screen(self, jid, cfg, net, browser, agent, event):
         profile = cfg["triage"]
@@ -1125,10 +1179,17 @@ class Service:
         folder.mkdir(exist_ok=True)
         target = folder / (sha + info["extension"])
         if not target.exists():
-            tmp = folder / (sha + ".part")
-            tmp.write_bytes(data)
-            tmp.replace(target)
-        elif hashlib.sha256(target.read_bytes()).hexdigest() != sha:
+            tmp = folder / f".{sha}.{os.getpid()}.{uuid.uuid4().hex[:12]}.part"
+            try:
+                tmp.write_bytes(data)
+                os.replace(tmp, target)
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+        if hashlib.sha256(target.read_bytes()).hexdigest() != sha:
             raise ValueError("已有文件哈希漂移")
         identity = identity_check(info, paper, role, binding, parent_verified)
         metadata = {"discovery_url": discovery, "final_url": final, "retrieved_at": now(), "sha256": sha,
@@ -1142,22 +1203,31 @@ class Service:
         return aid
 
     def import_file(self, pid, role, data, filename):
+        from .. import updater
         if role not in ("paper", "si"):
             raise ValueError("role 必须是 paper 或 si")
         paper = self.store.paper(pid)
-        limit = self.store.job(paper["job_id"])["config"]["max_file_mb"] * 1024 * 1024
+        jid = paper["job_id"]
+        limit = self.store.job(jid)["config"]["max_file_mb"] * 1024 * 1024
         if len(data) > limit:
             raise ValueError("文件超过大小限制")
-        aid = self._save(paper["job_id"], pid, paper["data"], role, data, "local-import:" + Path(filename).name, {},
-                         discovery="manual_import", binding="manual_import")
-        paper["data"][role + "_status"] = "verified" if self._has(pid, role) else "needs_review"
-        if paper["data"].get("triage", {}).get("status") == "post_borderline" and paper["data"].get("pre_triage"):
-            previous = paper["data"]["pre_triage"]
-            self.store.decide(paper, previous, selected=True, status="gate_pending", event="triage_recheck_requested")
-        else:
-            self.store.update_paper(pid, paper["data"], "needs_review")
-        self.export(paper["job_id"])
-        return aid
+        lock = self._acquire_worker_lock(jid)
+        if lock is None:
+            raise updater.UpdateBlockedError("该任务正在后台运行中，请先暂停或等待完成后再手动导入文件")
+        try:
+            paper = self.store.paper(pid)
+            aid = self._save(jid, pid, paper["data"], role, data, "local-import:" + Path(filename).name, {},
+                             discovery="manual_import", binding="manual_import")
+            paper["data"][role + "_status"] = "verified" if self._has(pid, role) else "needs_review"
+            if paper["data"].get("triage", {}).get("status") == "post_borderline" and paper["data"].get("pre_triage"):
+                previous = paper["data"]["pre_triage"]
+                self.store.decide(paper, previous, selected=True, status="gate_pending", event="triage_recheck_requested")
+            else:
+                self.store.update_paper(pid, paper["data"], "needs_review")
+            self.export(jid)
+            return aid
+        finally:
+            self._release_worker_lock(lock)
 
     def borderline(self, jid=None):
         sql = """SELECT p.* FROM triage_decisions t JOIN papers p ON t.paper_id=p.id
@@ -1219,10 +1289,10 @@ class Service:
             return []
         return files
 
-    def eligible_manifest(self, jid):
-        job = self.store.job(jid)
+    def _build_eligible_manifest(self, job, papers_list):
+        jid = job["id"]
         papers = []
-        for paper in self.store.papers(jid):
+        for paper in papers_list:
             report = paper["data"].get("triage", {})
             if (report.get("status") != "eligible_for_extraction"
                     or needs_scope_review(report, job["config"].get("triage"))):
@@ -1235,53 +1305,114 @@ class Service:
                 "triage_report": {"profile": job["config"].get("triage"), "eligible": len(papers)},
                 "chemistry_extraction_started": False, "chemistry_profile_generated": False}
 
+    def eligible_manifest(self, jid):
+        job, papers_list = self.store.snapshot_job_papers(jid)
+        return self._build_eligible_manifest(job, papers_list)
+
     def export(self, jid):
         directory = self.store.root / "jobs" / jid
         directory.mkdir(parents=True, exist_ok=True)
-        for paper in self.store.papers(jid):
-            assets = paper["assets"]
-            paper_hashes = {a["sha256"] for a in assets if a["role"] == "paper"}
-            for asset in assets:
-                if asset["data"].get("content_type") == "application/zip" and asset["data"].get("final_url", "").lower().endswith(".xlsx"):
-                    raw = Path(asset["path"]).read_bytes()
-                    if hashlib.sha256(raw).hexdigest() != asset["sha256"]:
-                        raise ValueError("文件哈希发生变化")
-                    info = inspect_file(raw)
-                    if info["extension"] == ".xlsx":
-                        meta = asset["data"]
-                        meta["prior_file_type"] = {"content_type": meta["content_type"], "path": asset["path"]}
-                        meta["content_type"] = info["type"]
-                        target = Path(asset["path"]).with_suffix(".xlsx")
-                        if not target.exists():
-                            target.write_bytes(raw)
-                        self.store.execute("UPDATE assets SET path=?,data=? WHERE id=?", (str(target), encode(meta), asset["id"]))
-                        self.store.event(jid, "asset_type_corrected", {"asset_id": asset["id"], "prior_file_type": meta["prior_file_type"]}, paper["id"])
-                if asset["role"] == "si" and asset["sha256"] in paper_hashes and not asset["data"].get("excluded_from_package"):
-                    meta = asset["data"]
-                    meta["prior_identity"] = meta["identity"]
-                    meta["identity"] = {**meta["identity"], "status": "conflict", "reason": "正文与SI文件相同，已排除该SI角色；保留原登记以供审计"}
-                    meta["excluded_from_package"] = True
-                    self.store.execute("UPDATE assets SET data=? WHERE id=?", (encode(meta), asset["id"]))
-                    self.store.event(jid, "asset_role_corrected", {"asset_id": asset["id"], "prior_identity": meta["prior_identity"]}, paper["id"])
-        papers = self.store.papers(jid)
-        manifest = {"schema": "pme.acquisition.v1", "job_id": jid, "exported_at": now(),
-                    "papers": papers, "chemistry_extraction_started": False, "chemistry_profile_generated": False}
         with (directory / "manifest.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            for paper in self.store.papers(jid):
+                assets = paper["assets"]
+                paper_hashes = {a["sha256"] for a in assets if a["role"] == "paper"}
+                for asset in assets:
+                    if asset["data"].get("content_type") == "application/zip" and asset["data"].get("final_url", "").lower().endswith(".xlsx"):
+                        raw = Path(asset["path"]).read_bytes()
+                        if hashlib.sha256(raw).hexdigest() != asset["sha256"]:
+                            raise ValueError("文件哈希发生变化")
+                        info = inspect_file(raw)
+                        if info["extension"] == ".xlsx":
+                            meta = asset["data"]
+                            meta["prior_file_type"] = {"content_type": meta["content_type"], "path": asset["path"]}
+                            meta["content_type"] = info["type"]
+                            target = Path(asset["path"]).with_suffix(".xlsx")
+                            if not target.exists():
+                                tmp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:12]}.part")
+                                try:
+                                    tmp.write_bytes(raw)
+                                    os.replace(tmp, target)
+                                finally:
+                                    if tmp.exists():
+                                        try:
+                                            tmp.unlink()
+                                        except OSError:
+                                            pass
+                            self.store.execute("UPDATE assets SET path=?,data=? WHERE id=?", (str(target), encode(meta), asset["id"]))
+                            self.store.event(jid, "asset_type_corrected", {"asset_id": asset["id"], "prior_file_type": meta["prior_file_type"]}, paper["id"])
+                    if asset["role"] == "si" and asset["sha256"] in paper_hashes and not asset["data"].get("excluded_from_package"):
+                        meta = asset["data"]
+                        meta["prior_identity"] = meta["identity"]
+                        meta["identity"] = {**meta["identity"], "status": "conflict", "reason": "正文与SI文件相同，已排除该SI角色；保留原登记以供审计"}
+                        meta["excluded_from_package"] = True
+                        self.store.execute("UPDATE assets SET data=? WHERE id=?", (encode(meta), asset["id"]))
+                        self.store.event(jid, "asset_role_corrected", {"asset_id": asset["id"], "prior_identity": meta["prior_identity"]}, paper["id"])
+            job, papers = self.store.snapshot_job_papers(jid)
+            exported_at = now()
+            manifest = {"schema": "pme.acquisition.v1", "job_id": jid, "exported_at": exported_at,
+                        "papers": papers, "chemistry_extraction_started": False, "chemistry_profile_generated": False}
             atomic_write_json(directory / "manifest.json", manifest)
-            if self.store.job(jid)["config"].get("triage", {}).get("enabled"):
-                atomic_write_json(directory / "eligible-manifest.json", self.eligible_manifest(jid))
+            if job["config"].get("triage", {}).get("enabled"):
+                eligible = self._build_eligible_manifest(job, papers)
+                eligible["exported_at"] = exported_at
+                atomic_write_json(directory / "eligible-manifest.json", eligible)
         return manifest
 
+    @staticmethod
+    def _read_usage_file(usage_path, ledger_path=None):
+        from .agent import validate_ledger_data
+
+        ledger_attempts = None
+        if ledger_path is not None and ledger_path.exists():
+            try:
+                ledger_data = json.loads(ledger_path.read_text(encoding="utf-8"))
+                validate_ledger_data(ledger_data)
+                ledger_attempts = len(ledger_data["attempts"])
+            except Exception as exc:
+                reason = f"模型账本异常: {type(exc).__name__}: {exc}"
+                return {"usage_available": False, "usage_complete": False, "usage_error": reason}, reason
+        if not usage_path.exists():
+            return {}, None
+        try:
+            raw = usage_path.read_text(encoding="utf-8")
+            parsed = json.loads(raw)
+        except Exception as exc:
+            reason = f"模型统计文件损坏: {type(exc).__name__}"
+            return {"usage_available": False, "usage_complete": False, "usage_error": reason}, reason
+        if not isinstance(parsed, dict):
+            reason = "模型统计文件损坏: 根节点必须为对象"
+            return {"usage_available": False, "usage_complete": False, "usage_error": reason}, reason
+        if "reported_usage" in parsed and not isinstance(parsed["reported_usage"], dict):
+            reason = "模型统计文件损坏: reported_usage 必须为对象"
+            return {"usage_available": False, "usage_complete": False, "usage_error": reason}, reason
+        if "actual_dispatch_attempts_total" in parsed:
+            total = parsed["actual_dispatch_attempts_total"]
+            if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+                reason = "模型统计文件损坏: actual_dispatch_attempts_total 必须为非负整数"
+                return {"usage_available": False, "usage_complete": False, "usage_error": reason}, reason
+            if ledger_attempts is not None and total != ledger_attempts:
+                reason = f"模型统计文件已过期: 统计记录 {total} 次调用，账本记录 {ledger_attempts} 次"
+                return {**parsed, "usage_available": False, "usage_complete": False, "usage_stale": True, "usage_error": reason}, reason
+        return parsed, None
+
     def report(self, jid, agent=None):
-        job = self.store.job(jid)
-        usage_path = self.store.root / "jobs" / jid / "model_usage.json"
-        usage = agent.stats() if agent else json.loads(usage_path.read_text()) if usage_path.exists() else {}
-        papers = self.store.papers(jid)
+        job, papers = self.store.snapshot_job_papers(jid)
+        job_dir = self.store.root / "jobs" / jid
+        usage_path = job_dir / "model_usage.json"
+        ledger_path = job_dir / "agent_v1" / "model_ledger.json"
+        if agent is not None:
+            try:
+                usage, usage_error = agent.stats(), None
+            except Exception as exc:
+                usage_error = f"模型账本统计异常: {type(exc).__name__}: {exc}"
+                usage = {"usage_available": False, "usage_complete": False, "usage_error": usage_error}
+        else:
+            usage, usage_error = self._read_usage_file(usage_path, ledger_path)
         for paper in papers:
             report = paper["data"].get("triage", {})
             if needs_scope_review(report, job["config"].get("triage")):
                 paper["data"]["triage"] = {**report, "status": "scope_recheck", "reason": "旧外周判定需重新核对"}
         return {"triage": job["config"].get("triage"), "id": jid, "status": job["status"], "error": job["error"], "created_at": job["created_at"],
                 "mode": job["config"]["mode"], "topic": job["config"]["topic"], "papers": papers,
-                "usage": usage, "manifest": str(self.store.root / "jobs" / jid / "manifest.json")}
+                "usage": usage, "usage_error": usage_error, "manifest": str(self.store.root / "jobs" / jid / "manifest.json")}

@@ -145,25 +145,31 @@ class Browser:
             net.close()
 
     def close(self):
+        errors = []
         try:
             if self.attached_cdp:
                 # Only close the tab we created; never close the user's browser.
                 if self.owns_page and self.page is not None:
                     try:
                         self.page.close()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        errors.append(f"page.close: {type(exc).__name__}: {exc}")
             elif self.context:
-                self.context.close()
+                try:
+                    self.context.close()
+                except Exception as exc:
+                    errors.append(f"context.close: {type(exc).__name__}: {exc}")
         finally:
             if self.runtime:
                 try:
                     self.runtime.stop()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    errors.append(f"runtime.stop: {type(exc).__name__}: {exc}")
             self.cdp_browser = self.context = self.page = self.runtime = None
             self.attached_cdp = False
             self.owns_page = False
+        if errors:
+            raise RuntimeError("; ".join(errors))
 
 
 def manual(root, jid, url, cfg):

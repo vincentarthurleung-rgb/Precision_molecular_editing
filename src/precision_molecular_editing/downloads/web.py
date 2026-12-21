@@ -39,7 +39,10 @@ def create_app(config_path):
         yield
         for jid, future in futures.items():
             if not future.done():
-                service.control(jid, "pause")
+                try:
+                    service.control(jid, "pause")
+                except Exception:
+                    pass
         pool.shutdown(wait=True, cancel_futures=True)
         workbench.pool.shutdown(wait=True)
 
@@ -403,6 +406,10 @@ def create_app(config_path):
         if len(data) > limit:
             raise ValueError("文件超过大小限制")
         with updater.task_admission_lock(PROJECT):
+            paper = service.store.paper(pid)
+            jid = paper["job_id"]
+            if futures.get(jid) and not futures[jid].done():
+                raise updater.UpdateBlockedError("该任务正在后台运行中，请先暂停或等待完成后再手动导入文件")
             aid = service.import_file(pid, role, data, file.filename or "import.pdf")
         return {"asset_id": aid}
 

@@ -69,6 +69,33 @@ class Store:
         row["inputs"] = json.loads(row["inputs"])
         return row
 
+    def snapshot_job_papers(self, jid):
+        """Read job, papers, and assets from a single consistent SQLite transaction."""
+        with self.connect() as con:
+            job_row = con.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
+            if not job_row:
+                raise KeyError("任务不存在")
+            job = dict(job_row)
+            job["config"] = json.loads(job["config"])
+            job["inputs"] = json.loads(job["inputs"])
+            paper_rows = [dict(r) for r in con.execute("SELECT * FROM papers WHERE job_id=? ORDER BY rowid", (jid,))]
+            by_paper = {}
+            if paper_rows:
+                asset_rows = [
+                    dict(r)
+                    for r in con.execute(
+                        "SELECT a.* FROM assets a JOIN papers p ON a.paper_id=p.id WHERE p.job_id=? ORDER BY a.rowid",
+                        (jid,),
+                    )
+                ]
+                for asset in asset_rows:
+                    asset["data"] = json.loads(asset["data"])
+                    by_paper.setdefault(asset["paper_id"], []).append(asset)
+            for row in paper_rows:
+                row["data"] = json.loads(row["data"])
+                row["assets"] = by_paper.get(row["id"], [])
+            return job, paper_rows
+
     def update_job(self, jid, status, error=""):
         self.execute("UPDATE jobs SET status=?,error=?,updated_at=? WHERE id=?", (status, error, now(), jid))
 

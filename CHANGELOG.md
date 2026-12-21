@@ -2,6 +2,27 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.30] - 2026-12-22
+
+### 稳定性集中修复版：五组下载生命周期根因统一治理（Fixed）
+- **导出落盘与任务完成状态一致性**：
+  - `Store.snapshot_job_papers()` 与 `Service.export()` 在 `manifest.lock` 独占锁内以单事务快照同时生成 `manifest.json` 与 `eligible-manifest.json`（同代数据、同一时间戳），彻底消除并发导出时旧快照覆盖新清单的问题。
+  - `Service._run()` 调整为先完成清单与统计落盘、再原子发布终态；任何清单或统计写入失败均将任务降级为 `failed` 并记录清晰错误（不再误报 `complete`），恢复运行后直接跳过已完整下载的论文无需重下。
+- **用户控制与后台终态单事务一致性**：
+  - `Service.control()` 全部操作（`pause` / `cancel` / `resume` / `continue`）统一为单个 `BEGIN IMMEDIATE` 事务，控制事件写入失败时整事务完整回滚，绝不部分生效。
+  - 新增 `Service._finalize_job_status()` 在单事务内原子核对最新 `control` 意图；已结束任务（`complete` / `cancelled`）拒绝 `pause` / `cancel`（返回 HTTP `409`），未结束任务在终态提交前收到 `pause` / `cancel` 时服从最新控制意图，消除 `complete + pause/cancel` 矛盾状态。
+- **并发文件保存与手动导入锁保护**：
+  - `Service._save()` 改用独立唯一临时文件（含 PID 与随机后缀）原子 `os.replace` 并校验落盘 SHA256，消除多任务并发保存同内容 PDF 时的 `.part` 临时文件冲突。
+  - `Service.import_file()` 与 `POST /api/import/{pid}` 接入任务级 `worker.lock` 互斥校验，后台任务持锁运行期间拒绝并发导入（HTTP `409`），锁释放后手动导入与已有下载资产完整共存。
+- **资源清理独立异常隔离**：
+  - `Browser.close()` 与 `Service._run()` 收尾阶段对 `browser.close()`、`net.close()`、`export()` 与 `model_usage.json` 写入分别独立异常保护，单点或组合故障均不跳过后续清理与锁释放，保留首个错误并追加清理错误摘要与 `cleanup_error` 事件。
+- **模型账本与统计文件完整性容错**：
+  - `downloads/agent.py` 新增 `validate_ledger_data()` 校验 `model_ledger.json` 根结构、`attempts` 列表及 `usage` 字段合法性（不修改 `model.py`、不篡改原账本、不重置预算）。
+  - `Service._read_usage_file()` / `report()` 对缺失、截断、字段异常及与账本调用次数不匹配的残留历史统计文件安全降级，保证 `GET /api/jobs/{jid}` 始终可读（HTTP `200`）并在 `usage_error` 单独标记异常，绝不将未知用量伪造为零。
+- **新增集中稳定性回归测试套件**：在 `tests/test_download_lifecycle_stability.py` 中覆盖全部五组根因、九项故障/并发/组合故障与中断恢复场景。
+
+---
+
 ## [0.3.29] - 2026-12-22
 
 ### 任务初始化异常安全收口与资源清理（Fixed）

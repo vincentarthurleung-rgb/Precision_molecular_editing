@@ -20,6 +20,29 @@ class WaitingModel(Exception):
     pass
 
 
+def validate_ledger_data(ledger):
+    """Validate persistent model ledger structure without mutating or resetting it."""
+    if not isinstance(ledger, dict):
+        raise ValueError("模型账本结构异常: 根节点必须为 JSON 对象")
+    if "attempts" not in ledger or not isinstance(ledger["attempts"], list):
+        raise ValueError("模型账本结构异常: 缺少有效的 attempts 列表")
+    for idx, attempt in enumerate(ledger["attempts"]):
+        if not isinstance(attempt, dict):
+            raise ValueError(f"模型账本结构异常: attempts[{idx}] 必须为对象")
+        if "usage" in attempt:
+            usage = attempt["usage"]
+            if not isinstance(usage, dict):
+                raise ValueError(f"模型账本结构异常: attempts[{idx}].usage 必须为对象")
+            for k, v in usage.items():
+                if isinstance(v, bool):
+                    raise ValueError(f"模型账本结构异常: attempts[{idx}].usage.{k} 不能为布尔值")
+            if "total_tokens" in usage:
+                tt = usage["total_tokens"]
+                if isinstance(tt, bool) or not isinstance(tt, (int, float)) or tt < 0:
+                    raise ValueError(f"模型账本结构异常: attempts[{idx}].usage.total_tokens 必须为非负数值")
+    return ledger
+
+
 class Agent:
     def __init__(self, root, cfg):
         self.cfg = cfg
@@ -32,6 +55,7 @@ class Agent:
             "max_total_tokens": cfg["max_total_tokens"], "max_output_tokens": cfg["max_output_tokens"],
             "max_input_chars": 24000, "thinking_mode": "disabled", "timeout_seconds": 90,
         })
+        validate_ledger_data(self.runner.ledger)
 
     def key_status(self):
         return provider_key_status(self.cfg.get("provider", "deepseek"), self.cfg.get("api_base") or None)
@@ -77,4 +101,5 @@ class Agent:
         return p["url"]
 
     def stats(self):
+        validate_ledger_data(self.runner.ledger)
         return self.runner.stats()
