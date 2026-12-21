@@ -582,26 +582,8 @@ class Service:
                         return {"id": jid, "status": "already_running"}
                 if retry:
                     self.commit_resume(jid, "resume", settings_source=sync_cfg)
-                else:
-                    if sync_cfg is not None:
-                        existing_job = self.store.job(jid)
-                        updated_cfg = dict(existing_job["config"])
-                        for key in dl_config.public_settings(sync_cfg):
-                            updated_cfg[key] = sync_cfg[key]
-                        if updated_cfg != existing_job["config"]:
-                            self.store.execute(
-                                "UPDATE jobs SET config=?,updated_at=? WHERE id=?",
-                                (encode(updated_cfg), now(), jid),
-                            )
-                            self.store.event(jid, "resume_settings", {
-                                "max_papers": updated_cfg["max_papers"],
-                                "max_results": updated_cfg["max_results"],
-                                "max_calls": updated_cfg["max_calls"],
-                                "max_total_tokens": updated_cfg["max_total_tokens"],
-                                "agent_enabled": updated_cfg["agent_enabled"],
-                            })
-                    if resume_if_controlled and self.store.job(jid)["control"]:
-                        self.control(jid, "resume")
+                elif sync_cfg is not None or (resume_if_controlled and self.store.job(jid)["control"]):
+                    self.commit_resume(jid, "continue", settings_source=sync_cfg)
                 return self._run(jid, directory)
         finally:
             self._release_worker_lock(lock)

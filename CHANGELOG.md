@@ -2,6 +2,14 @@
 
 本项目版本号遵循语义化版本约定（Bug 修复 / 体验改进递增修订号 `+0.0.1`，新功能模块 / 重要流程变更递增次版本号 `+0.1.0`）。
 
+## [0.3.28] - 2026-12-22
+
+### 统一 CLI 续跑单事务路径与前端恢复中断按钮（Fixed / Improved）
+- **统一 `Service.run()` 普通续跑与显式重试到单事务 `commit_resume()`**：未传 `--retry` 时统一调用 `commit_resume(jid, "continue", settings_source=sync_cfg)`，既保证恢复已暂停任务时绝不意外重跑旧论文或消耗额外模型预算，又确保任意数据库写入异常时整事务完整回滚（不再残留 `queued` 阻塞更新）。
+- **任务详情页接入「恢复中断任务」按钮**：`downloads/ui.html` 在任务状态为 `running` 时提供「恢复中断任务」按钮，直接调用 `POST /api/jobs/{jid}/recover-stale`。
+
+---
+
 ## [0.3.27] - 2026-12-21
 
 ### CLI 显式重试入口与异常中断 running 状态安全恢复（Added / Fixed）

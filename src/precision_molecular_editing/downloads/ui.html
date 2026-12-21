@@ -919,6 +919,7 @@ async function showJob(id){
    <div class="actions">
     ${d.status==='batch_limit'?'<button class="primary" data-action="continue">继续下一批</button> <button data-action="resume">重试未完成</button>':'<button data-action="resume">继续／重试</button>'}
     <button data-action="pause">暂停</button>
+    ${d.status==='running'?'<button type="button" id="recover-stale-job" class="plain" title="若后台进程异常中断导致一直显示处理中，可安全恢复为已暂停">恢复中断任务</button>':''}
     <button data-action="cancel">取消</button>
     <a class="plain" href="/api/manifests/${esc(id)}" target="_blank" rel="noopener">Manifest ↗</a>
     ${eligibleCount?'<button class="primary" data-extract="'+esc(id)+'">进入 V2 提取 →</button>':''}
@@ -960,6 +961,7 @@ async function showJob(id){
  $('#job-detail').querySelectorAll('[data-pfilter]').forEach(b=>b.onclick=()=>{jobPaperFilter=b.dataset.pfilter;showJob(id)});
  $('#job-detail').querySelectorAll('[data-extract]').forEach(b=>b.onclick=()=>{batchId=b.dataset.extract;switchView('extract')});
  $('#job-detail').querySelectorAll('[data-action]').forEach(b=>b.onclick=safely(async()=>{await api(`/api/jobs/${id}/${b.dataset.action}`,{method:'POST'});toast('操作已记录，当前网络请求结束后生效');showJob(id)}));
+ if($('#recover-stale-job'))$('#recover-stale-job').onclick=safely(async()=>{const r=await api(`/api/jobs/${encodeURIComponent(id)}/recover-stale`,{method:'POST'});toast(r.recovered?'已将中断任务恢复为已暂停':'当前任务无需恢复');await showJob(id);if(typeof overview==='function')await overview()});
  $('#job-detail').querySelectorAll('[data-manual]').forEach(b=>b.onclick=safely(async()=>{let r=await api('/api/manual/'+id,{method:'POST',body:JSON.stringify({url:b.dataset.manual})});toast(r.note)}));
  if(select)$('#download-selected').onclick=safely(async()=>{let ids=[...document.querySelectorAll('.paper-choice:checked')].map(x=>x.value);await api(`/api/jobs/${id}/select`,{method:'POST',body:JSON.stringify({paper_ids:ids})});showJob(id)});
  bindImports($('#job-detail'));

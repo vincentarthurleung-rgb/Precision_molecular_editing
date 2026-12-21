@@ -2038,3 +2038,53 @@ def test_cli_retry_flag_and_recover_stale_running_endpoint(tmp_path, monkeypatch
     assert r_rec.status_code == 200
     assert r_rec.json() == {"recovered": True, "id": jid_s, "status": "paused"}
     assert client.delete(f"/api/jobs/{jid_s}").status_code == 200
+
+
+def test_cli_ordinary_resume_does_not_retry_and_rolls_back_atomically_on_write_error(tmp_path, monkeypatch):
+    import sqlite3
+    import sys
+    from precision_molecular_editing import cli
+
+    monkeypatch.setenv("PME_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr("precision_molecular_editing.downloads.config.PROJECT", tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    cfg_path = tmp_path / "configs/downloads.json"
+    cfg_path.write_text('{"root":"outputs/downloads","env_file":".env","max_papers":1,"max_results":10}', encoding="utf-8")
+
+    svc = Service(dl_config.load(cfg_path))
+    jid = svc.create(inputs=["10.1038/ord-1"], mode="papers")
+    p = svc.store.papers(jid)[0]
+    pre = {"status": "pre_auto_approved", "code": "high_confidence", "reason": "ok"}
+    svc.store.decide(p, pre, selected=True, status="queued")
+    pf = svc.store.paper(p["id"])
+    svc.store.decide(pf, {"status": "post_borderline", "code": "missing_si", "reason": "no si"}, selected=False, status="partial")
+    svc.control(jid, "pause")
+
+    # 1. Ordinary CLI resume (without --retry) from paused state must NOT re-queue the partial/post_borderline paper.
+    monkeypatch.setattr(Service, "_run", lambda self, j, d: {"id": j, "status": "complete"})
+    monkeypatch.setattr(sys, "argv", ["pme", "--config", str(cfg_path), "download-run", "--job-id", jid])
+    assert cli.main() == 0
+    p_after = svc.store.papers(jid)[0]
+    assert p_after["selected"] == 0 and p_after["status"] == "partial"
+
+    # 2. Mid-transaction DB write failure on ordinary CLI resume must roll back status, control, config, and events.
+    svc.control(jid, "pause")
+    events_before = len(svc.store.events(jid))
+    new_cfg_path = tmp_path / "configs/downloads_new.json"
+    new_cfg_path.write_text('{"root":"outputs/downloads","env_file":".env","max_papers":5,"max_results":10}', encoding="utf-8")
+    svc.store.execute(
+        "CREATE TRIGGER fail_cli_resume_ev BEFORE INSERT ON events "
+        "WHEN NEW.stage='resume_settings' BEGIN SELECT RAISE(ABORT, 'simulated cli write failure'); END"
+    )
+    try:
+        monkeypatch.setattr(sys, "argv", ["pme", "--config", str(new_cfg_path), "download-run", "--job-id", jid])
+        with pytest.raises(sqlite3.IntegrityError):
+            cli.main()
+        row = svc.store.job(jid)
+        assert row["status"] == "paused"
+        assert row["control"] == "pause"
+        assert row["config"]["max_papers"] == 1
+        assert len(svc.store.events(jid)) == events_before
+    finally:
+        svc.store.execute("DROP TRIGGER IF EXISTS fail_cli_resume_ev")
